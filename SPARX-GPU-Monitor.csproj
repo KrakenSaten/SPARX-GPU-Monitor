@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PlatformTarget>ARM64</PlatformTarget>
+    <RuntimeIdentifiers>win-arm64</RuntimeIdentifiers>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <AssemblyName>SPARX-GPU-Monitor</AssemblyName>
+    <RootNamespace>Sparx.GpuMonitor</RootNamespace>
+    <Version>0.1.0</Version>
+    <FileVersion>0.1.0.0</FileVersion>
+    <AssemblyTitle>SPARX GPU Monitor</AssemblyTitle>
+    <Product>SPARX GPU Monitor</Product>
+    <Description>Lightweight, offline system-tray GPU frequency monitor for Windows 11 ARM64 (NVIDIA, nvidia-smi telemetry).</Description>
+    <Company>KrakenSaten</Company>
+    <Copyright>Copyright © 2026 KrakenSaten</Copyright>
+  </PropertyGroup>
+
+</Project>

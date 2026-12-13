@@ -1,0 +1,203 @@
+# SPARX GPU Monitor
+
+Lightweight, read-only GPU frequency monitoring for Windows 11 **ARM64** machines with
+NVIDIA graphics. The app lives in the system tray, samples telemetry about once per
+second through a single persistent hidden `nvidia-smi` process, and watches for sustained
+low-clock / high-utilization episodes.
+
+Developed and validated on an ASUS ProArt P14 (NVIDIA RTX Spark N1X, Windows 11 ARM64,
+128 GB unified memory). It runs on any Windows 11 ARM64 system whose NVIDIA driver
+provides `nvidia-smi`.
+
+No PowerShell window needs to stay open. No administrator privileges. No network access —
+everything stays on the local machine.
+
+| Monitoring panel | Settings |
+|---|---|
+| ![Monitoring panel](docs/screenshots/monitor-panel.png) | ![Settings dialog](docs/screenshots/settings.png) |
+
+## Features
+
+- **System tray application** with a dynamic icon showing the current GPU clock in GHz
+  notation (e.g. `0.66`), colour-coded: green = normal, red = anomaly, amber = paused,
+  grey = no telemetry. The tooltip shows the exact MHz value.
+- **Left-click** opens the compact monitoring panel; **right-click** opens the menu:
+  Settings…, Show Monitor, Pause Monitoring, Open Logs, Exit.
+- **Compact dark monitoring panel** with the current GPU clock in MHz (prominently), a
+  60-second clock history chart (threshold line + anomaly segments in red), GPU
+  utilization, temperature, power draw, GPU memory usage, Windows committed memory /
+  commit limit, GPU performance state (P-state), monitoring status and the last recorded
+  anomaly. Optional always-on-top mode.
+- **Frequency anomaly detection** with configurable thresholds (see below).
+- **Local CSV telemetry** with rotation and a hard disk cap; one-click access to the
+  log directory.
+- **Optional start with Windows** (registry HKCU Run key, disabled by default).
+- **Single instance enforcement**; the telemetry process is terminated cleanly on exit.
+- **Scales correctly at any Windows display scaling** (100–200 % tested, per-monitor DPI
+  aware, including moving the panel between monitors with different scaling).
+
+## Installation
+
+1. Download `SPARX-GPU-Monitor-v0.1.0-win-arm64.zip` from the
+   [releases page](https://github.com/KrakenSaten/SPARX-GPU-Monitor/releases).
+2. Extract it anywhere (for example `C:\Tools\SPARX-GPU-Monitor`).
+3. Run `SPARX-GPU-Monitor.exe`.
+
+The app is **self-contained**: no .NET runtime installation is required. It starts
+minimized to the system tray (no window, no taskbar entry). Left-click the tray icon to
+open the monitoring panel; use the tray menu to pause, configure, open logs or exit.
+
+Requirements: Windows 11 on ARM64 and an NVIDIA driver that provides `nvidia-smi` (it
+ships with the standard driver and is found via `PATH`, like any normal command).
+
+## Anomaly detection — an observation, not a diagnosis
+
+**Motivation.** On the development machine an intermittent behavior was observed in
+which the graphics clock stays around **663 MHz despite sustained high GPU utilization**.
+SPARX GPU Monitor was built to make that pattern visible, recordable and exportable.
+
+An anomaly is recorded when **all** of the following hold for **consecutive samples**:
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| Threshold | 700 MHz | GPU clock **at or below** this value |
+| Min utilization | 80 % | GPU utilization **at or above** this value |
+| Sustained | 5 s | qualifying samples must span at least this long |
+
+Design guarantees:
+
+- **Idle clocks can never trigger an alert** — the utilization gate rejects low-load
+  states regardless of how low the clock is.
+- **Short fluctuations cannot trigger** — a single non-qualifying sample breaks the
+  streak, and the streak must span the sustained window before anything fires.
+- Exactly **one Windows notification per anomaly episode** (worded as an observation,
+  never as a diagnosis). Start, duration and recovery of each episode are recorded in
+  `anomalies.csv`.
+- The app **never claims a hardware root cause** based only on clock readings. Similar
+  readings can have many causes (driver power management, thermal constraints, other
+  software); the detection is a heuristic over clock and utilization values only.
+
+All three parameters are configurable in Settings and take effect immediately.
+
+## Logging
+
+Everything is local, under `%LOCALAPPDATA%\SPARX-GPU-Monitor\logs`:
+
+| File | Content | Rotation |
+|---|---|---|
+| `gpu-telemetry.csv` | timestamp, clock, utilization, temperature, power, memory, P-state, status | 5 MB/file, 6 rotated files (≈ 35 MB cap) |
+| `anomalies.csv` | one row per anomaly episode (start, end, duration, min clock, avg utilization) | 1 MB, single generation |
+| `app.log` | diagnostics: lifecycle, restarts, errors, user actions | 512 KB, single generation |
+
+"Open Logs" (panel button or tray menu) opens the directory in Explorer.
+No telemetry uploads, analytics or external network requests — ever.
+
+## Build from source
+
+Requirements: the **.NET 10 SDK** on ARM64 Windows (a per-user install works without
+admin rights, e.g. via Microsoft's official `dotnet-install` script).
+
+```powershell
+# from the repository root
+powershell -ExecutionPolicy Bypass -File .\build.ps1
+```
+
+`build.ps1` locates the SDK (on `PATH`, or a per-user install at
+`%LOCALAPPDATA%\dotnet-sdk-10`) and publishes a self-contained `win-arm64` Release build
+to `publish\`. Or manually:
+
+```powershell
+dotnet publish . -c Release -r win-arm64 --self-contained true -o publish
+```
+
+Output: `publish\SPARX-GPU-Monitor.exe` (self-contained native ARM64, Release).
+
+### Self-test (simulated anomalies)
+
+```powershell
+.\publish\SPARX-GPU-Monitor.exe --selftest
+```
+
+Runs the anomaly detector and the nvidia-smi line parser against **synthetic**
+telemetry: idle clocks, normal load, short fluctuations, a sustained anomaly with
+recovery, boundary values, missing fields and threshold changes. It never touches the
+GPU, never reproduces a real fault and performs no stress tests. Results are printed
+and written to `%TEMP%\sparx-selftest-result.txt` (exit code 0 = all passed).
+
+## How it works
+
+- C# / Windows Forms, **.NET 10 (LTS)**, published as a **self-contained native ARM64
+  (`win-arm64`)** application. No third-party dependencies.
+- Telemetry comes from the installed `nvidia-smi` through **one persistent hidden loop
+  process** (`nvidia-smi --query-gpu=… --format=csv,noheader,nounits -lms 1000`), i.e.
+  sampling ≈ 1 Hz without spawning a process per sample. CPU/memory overhead is minimal.
+- A supervisor restarts the loop process with exponential backoff if it dies, detects
+  stalls (no output for 6 s), restarts it after system sleep/resume (WM_POWERBROADCAST +
+  stall watchdog), and supports pause/resume.
+- Unsupported fields (some drivers report `[N/A]` for `clocks.mem` and `power.limit`)
+  are parsed as "not available" and shown as `n/a` everywhere.
+- All UI state changes are marshalled onto the UI thread; exceptions are caught and
+  logged instead of crashing the tray app.
+
+## Reliability and security
+
+- Runs without administrator privileges; **read-only** GPU monitoring.
+- Never modifies GPU clocks, power limits, drivers, firmware, Windows memory
+  configuration or any system setting other than the optional HKCU Run key you enable
+  yourself.
+- Single instance (named mutex); a second launch exits immediately.
+- Terminates the nvidia-smi process cleanly on graceful exit. If the app is hard-killed
+  (Task Manager), the loop process may briefly outlive it; end it with
+  `taskkill /IM nvidia-smi.exe /F` if that ever happens.
+- Handles missing/unsupported telemetry fields, process failures (restart with
+  backoff), stalls and sleep/resume.
+
+## Troubleshooting
+
+- **`nvidia-smi not found`** — the NVIDIA driver/tools are missing or broken; the app
+  retries automatically every 15 s and shows the status in the panel.
+- **`n/a` for GPU memory clock / power limit** — some drivers do not expose these
+  fields; this is expected and handled.
+- **Log files** — see the Logging table above; "Open Logs" opens the folder.
+
+## Project layout
+
+```
+SPARX-GPU-Monitor.csproj   net10.0-windows, ARM64, WinForms, v0.1.0
+Program.cs                 entry point, single-instance mutex, --selftest dispatch
+AppController.cs           tray, menu, notifications, wiring, shutdown
+MainForm.cs                compact dark monitoring panel
+SettingsForm.cs            threshold/behavior settings dialog
+DpiScaledForm.cs           explicit per-monitor DPI scaling for both forms
+NativeTitleBar.cs          native dark title bar (DWM immersive dark mode)
+HistoryChart.cs            60 s clock history chart (GDI+)
+NvSmiMonitor.cs            persistent hidden nvidia-smi loop process + supervisor
+NvSmiLineParser.cs         CSV parsing incl. [N/A] handling
+AnomalyDetector.cs         pure detection logic (unit-testable)
+TelemetryLogger.cs         rotating CSV telemetry + anomaly/app logs
+MemoryInfo.cs              Windows commit charge (GlobalMemoryStatusEx)
+StartupManager.cs          HKCU Run key (start with Windows)
+TrayIconFactory.cs         dynamic GHz tray icon
+PowerBroadcastWindow.cs    hidden window: sleep/resume + UI marshalling
+Theme.cs                   shared dark palette
+SelfTest.cs                headless simulated-anomaly verification
+build.ps1                  one-command ARM64 Release publish
+```
+
+## Known limitations
+
+- **Windows 11 ARM64** is the supported and tested platform. Other platforms can be
+  built from source (change the RID) but are not verified.
+- **Single GPU**: the first device reported by `nvidia-smi` is monitored.
+- Some drivers/GPUs report `clocks.mem` and `power.limit` as `[N/A]`; they are displayed
+  and logged as unavailable.
+- The anomaly notification is an **observation, not a diagnosis**; it does not identify
+  a hardware cause.
+- Hard-killing the app (instead of using Exit) can briefly orphan the nvidia-smi loop
+  process (see Reliability and security).
+- The 60-second history is kept in memory only; long-term data lives in the rotated CSV
+  logs.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
