@@ -31,6 +31,9 @@ public sealed class AppController : IDisposable
 
     public AppSettings Settings => _settings;
 
+    /// <summary>Log directory, used by the panel's rolling 24 h activity computation.</summary>
+    internal string LogDirectory => _logger.LogDirectory;
+
     public AppController()
     {
         _settings = AppSettings.Load();

@@ -26,8 +26,10 @@ everything stays on the local machine.
 - **Compact dark monitoring panel** with the current GPU clock in MHz (prominently), a
   60-second clock history chart (threshold line + anomaly segments in red), GPU
   utilization, temperature, power draw, GPU memory usage, Windows committed memory /
-  commit limit, GPU performance state (P-state), monitoring status and the last recorded
-  anomaly. Optional always-on-top mode.
+  commit limit, GPU performance state (P-state), monitoring status, the last recorded
+  anomaly and a **24-hour GPU activity** section (time above 1000/2000 MHz, time at
+  ≥ 80 % utilization, monitoring coverage and an activity timeline — see below).
+  Optional always-on-top mode.
 - **Frequency anomaly detection** with configurable thresholds (see below).
 - **Local CSV telemetry** with rotation and a hard disk cap; one-click access to the
   log directory.
@@ -38,7 +40,7 @@ everything stays on the local machine.
 
 ## Installation
 
-1. Download `SPARX-GPU-Monitor-v0.1.0-win-arm64.zip` from the
+1. Download `SPARX-GPU-Monitor-v0.2.0-win-arm64.zip` from the
    [releases page](https://github.com/KrakenSaten/SPARX-GPU-Monitor/releases).
 2. Extract it anywhere (for example `C:\Tools\SPARX-GPU-Monitor`).
 3. Run `SPARX-GPU-Monitor.exe`.
@@ -79,6 +81,46 @@ Design guarantees:
 
 All three parameters are configurable in Settings and take effect immediately.
 
+## GPU activity — last 24 hours
+
+The monitoring panel shows how much of the previous 24 hours the GPU spent at
+elevated clocks and under heavy load:
+
+| Measurement | Threshold |
+|---|---|
+| Clock > 1000 MHz | strictly above 1000 MHz |
+| Clock > 2000 MHz | strictly above 2000 MHz |
+| GPU load ≥ 80 % | utilization at or above 80 % |
+| Monitoring coverage | any interval with telemetry |
+
+Each value is shown as accumulated `Xh Ym` plus the percentage of the 24 h
+window. The measurements are independent and may overlap. Below the rows, a
+two-strip timeline divides the window into 96 segments of 15 minutes
+(`-24 h` … `now`): the top strip shades each segment by its share of time
+above 1000 MHz (grey → green), the bottom strip by its share of time at
+≥ 80 % load (grey → amber). Segments without telemetry stay empty, so "not
+monitored" is visually distinct from "monitored and idle".
+
+How the numbers are computed:
+
+- **Source**: the existing rotating `gpu-telemetry*.csv` files only. No
+  additional GPU polling, no additional `nvidia-smi` processes, no additional
+  storage — the statistics survive restarts and stay bounded by the existing
+  log rotation (≈ 6 days of history at 1 Hz, so the 24 h window is always
+  fully retained).
+- **Elapsed time, not sample counting**: the interval between two consecutive
+  samples (≈ 1 s apart) is attributed to the state of the earlier sample; the
+  trailing interval up to *now* is attributed only while the last sample is
+  fresh (within 3 s).
+- **Missing coverage, never idle time**: intervals longer than 3 s —
+  application downtime, Windows sleep, telemetry outages — are not attributed
+  at all; they reduce monitoring coverage instead of counting as GPU idle.
+- Fields the driver reports as `[N/A]` contribute coverage time but never
+  count towards the clock/load thresholds.
+
+The computation runs on a background thread when the panel is shown and once
+a minute while it is visible; a slow scan can never overwrite a newer result.
+
 ## Logging
 
 Everything is local, under `%LOCALAPPDATA%\SPARX-GPU-Monitor\logs`:
@@ -118,11 +160,15 @@ Output: `publish\SPARX-GPU-Monitor.exe` (self-contained native ARM64, Release).
 .\publish\SPARX-GPU-Monitor.exe --selftest
 ```
 
-Runs the anomaly detector and the nvidia-smi line parser against **synthetic**
-telemetry: idle clocks, normal load, short fluctuations, a sustained anomaly with
-recovery, boundary values, missing fields and threshold changes. It never touches the
-GPU, never reproduces a real fault and performs no stress tests. Results are printed
-and written to `%TEMP%\sparx-selftest-result.txt` (exit code 0 = all passed).
+Runs the anomaly detector, the nvidia-smi line parser and the 24 h activity
+statistics against **synthetic** telemetry: idle clocks, normal load, short
+fluctuations, a sustained anomaly with recovery, boundary values, missing
+fields, threshold changes, telemetry gaps (downtime/sleep → missing coverage),
+unsorted and out-of-window samples, stale trailing samples, timeline segment
+accumulation and the telemetry CSV loader (BOM, header, junk lines). It never
+touches the GPU, never reproduces a real fault and performs no stress tests.
+Results are printed and written to `%TEMP%\sparx-selftest-result.txt`
+(exit code 0 = all passed).
 
 ## How it works
 
@@ -163,7 +209,7 @@ and written to `%TEMP%\sparx-selftest-result.txt` (exit code 0 = all passed).
 ## Project layout
 
 ```
-SPARX-GPU-Monitor.csproj   net10.0-windows, ARM64, WinForms, v0.1.0
+SPARX-GPU-Monitor.csproj   net10.0-windows, ARM64, WinForms, v0.2.0
 Program.cs                 entry point, single-instance mutex, --selftest dispatch
 AppController.cs           tray, menu, notifications, wiring, shutdown
 MainForm.cs                compact dark monitoring panel
@@ -171,6 +217,8 @@ SettingsForm.cs            threshold/behavior settings dialog
 DpiScaledForm.cs           explicit per-monitor DPI scaling for both forms
 NativeTitleBar.cs          native dark title bar (DWM immersive dark mode)
 HistoryChart.cs            60 s clock history chart (GDI+)
+ActivityStats.cs           rolling 24 h activity statistics (pure logic)
+ActivityTimeline.cs        24 h activity timeline, two GDI+ strips
 NvSmiMonitor.cs            persistent hidden nvidia-smi loop process + supervisor
 NvSmiLineParser.cs         CSV parsing incl. [N/A] handling
 AnomalyDetector.cs         pure detection logic (unit-testable)
@@ -197,6 +245,10 @@ build.ps1                  one-command ARM64 Release publish
   process (see Reliability and security).
 - The 60-second history is kept in memory only; long-term data lives in the rotated CSV
   logs.
+- The 24 h activity statistics depend on telemetry retention: at the default ≈ 35 MB
+  cap the retained history is ≈ 6 days at 1 Hz, so the 24 h window is fully covered.
+  With a heavily paused monitor or a much smaller cap, older parts of the window can
+  fall out of retention and show up as reduced monitoring coverage.
 
 ## License
 
