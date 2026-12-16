@@ -180,6 +180,183 @@ public static class SelfTest
             Assert(counters.Started == 1, "660 MHz below a 700 MHz threshold triggers");
         });
 
+        // --- 24 h activity statistics ----------------------------------------------
+
+        Check("activity: steady cadence attributes elapsed time to the earlier sample", () =>
+        {
+            DateTimeOffset t0 = new(2026, 12, 16, 0, 0, 0, TimeSpan.Zero);
+            var samples = new List<GpuSample>();
+            for (int i = 0; i <= 10; i++)
+                samples.Add(Sample(t0.AddSeconds(i), 1500, 90));
+
+            // windowEnd is 1 s after the last sample: the trailing interval is fresh.
+            ActivitySummary summary = ActivityStats.Compute(samples, t0.AddSeconds(11));
+            Assert(summary.CoveredSeconds == 11.0, $"covered 11 s (got {summary.CoveredSeconds})");
+            Assert(summary.Above1000Seconds == 11.0, $"above 1000 MHz: 11 s (got {summary.Above1000Seconds})");
+            Assert(summary.Above2000Seconds == 0, "nothing above 2000 MHz");
+            Assert(summary.HighLoadSeconds == 11.0, $"high load: 11 s (got {summary.HighLoadSeconds})");
+        });
+
+        Check("activity: gaps become missing coverage, not idle time", () =>
+        {
+            DateTimeOffset t0 = new(2026, 12, 16, 0, 0, 0, TimeSpan.Zero);
+            var samples = new List<GpuSample>
+            {
+                Sample(t0, 1500, 90),
+                Sample(t0.AddSeconds(1), 1500, 90),
+                Sample(t0.AddSeconds(2), 1500, 90),
+                // 100 s outage (sleep / downtime / telemetry stall)
+                Sample(t0.AddSeconds(102), 300, 5),
+                Sample(t0.AddSeconds(103), 300, 5),
+            };
+            ActivitySummary summary = ActivityStats.Compute(samples, t0.AddSeconds(104));
+            // [0,1)+[1,2): high clock/high load; [2,102): missing; [102,104): low clock/idle.
+            Assert(summary.CoveredSeconds == 4.0, $"covered 4 s (got {summary.CoveredSeconds})");
+            Assert(summary.Above1000Seconds == 2.0, $"above 1000 MHz: 2 s (got {summary.Above1000Seconds})");
+            Assert(summary.HighLoadSeconds == 2.0, $"high load: 2 s (got {summary.HighLoadSeconds})");
+        });
+
+        Check("activity: missing telemetry fields count as coverage, never as elevated clock/load", () =>
+        {
+            DateTimeOffset t0 = new(2026, 12, 16, 0, 0, 0, TimeSpan.Zero);
+            var samples = new List<GpuSample>
+            {
+                new() { Timestamp = t0 }, // clock and utilization unavailable
+                new() { Timestamp = t0.AddSeconds(1), ClockGpuMhz = null, UtilizationGpuPct = 90 },
+                new() { Timestamp = t0.AddSeconds(2), ClockGpuMhz = 1500, UtilizationGpuPct = null },
+            };
+            ActivitySummary summary = ActivityStats.Compute(samples, t0.AddSeconds(2));
+            Assert(summary.CoveredSeconds == 2.0, $"covered 2 s (got {summary.CoveredSeconds})");
+            Assert(summary.Above1000Seconds == 0, "null clock never counts as above 1000 MHz");
+            Assert(summary.HighLoadSeconds == 1.0, $"only the 90 % interval counts (got {summary.HighLoadSeconds})");
+        });
+
+        Check("activity: threshold boundaries are exclusive/inclusive as specified", () =>
+        {
+            DateTimeOffset t0 = new(2026, 12, 16, 0, 0, 0, TimeSpan.Zero);
+            var samples = new List<GpuSample>
+            {
+                Sample(t0, 1000.0, 80.0),           // clock NOT above 1000 (strict >), util IS at 80 (>=)
+                Sample(t0.AddSeconds(1), 1000.1, 79.9), // clock above, util below
+            };
+            ActivitySummary summary = ActivityStats.Compute(samples, t0.AddSeconds(1));
+            Assert(summary.CoveredSeconds == 1.0, $"covered 1 s (got {summary.CoveredSeconds})");
+            Assert(summary.Above1000Seconds == 0, "clock exactly 1000 MHz is not 'above 1000'");
+            Assert(summary.HighLoadSeconds == 1.0, "utilization exactly 80 % counts as high load");
+        });
+
+        Check("activity: unsorted input and out-of-window samples are handled", () =>
+        {
+            DateTimeOffset t0 = new(2026, 12, 16, 0, 0, 0, TimeSpan.Zero);
+            DateTimeOffset windowEnd = t0.AddHours(1);
+            DateTimeOffset windowStart = windowEnd.AddSeconds(-ActivityStats.WindowSeconds);
+
+            var samples = new List<GpuSample> // deliberately out of order
+            {
+                Sample(windowEnd.AddSeconds(120), 1500, 90),  // beyond window -> ignored
+                Sample(windowStart.AddSeconds(-1), 1500, 90), // before window -> ignored
+                Sample(windowStart.AddSeconds(2), 1500, 90),
+                Sample(windowStart, 1500, 90),
+                Sample(windowStart.AddSeconds(1), 1500, 90),
+            };
+            ActivitySummary summary = ActivityStats.Compute(samples, windowEnd);
+            // Sorted in-window samples: [windowStart, +1 s, +2 s] -> two 1 s intervals.
+            // The last sample is ~1 h old, so no trailing interval is attributed.
+            Assert(summary.CoveredSeconds == 2.0, $"covered 2 s (got {summary.CoveredSeconds})");
+        });
+
+        Check("activity: a stale last sample stops trailing attribution", () =>
+        {
+            DateTimeOffset t0 = new(2026, 12, 16, 0, 0, 0, TimeSpan.Zero);
+            var samples = new List<GpuSample> { Sample(t0, 1500, 90) };
+            ActivitySummary summary = ActivityStats.Compute(samples, t0.AddSeconds(10));
+            Assert(summary.CoveredSeconds == 0, $"no coverage from a stale single sample (got {summary.CoveredSeconds})");
+        });
+
+        Check("activity: timeline segments accumulate per 15-minute bucket", () =>
+        {
+            DateTimeOffset t0 = new(2026, 12, 16, 12, 0, 0, TimeSpan.Zero);
+            DateTimeOffset windowEnd = t0.AddSeconds(1);
+            // windowStart = t0 - 86399 s; segment 94 = [t0-1799, t0-899), segment 95 = [t0-899, t0+1)
+            var samples = new List<GpuSample>();
+            for (int i = 0; i < 6; i++)
+                samples.Add(Sample(t0.AddSeconds(-1795 + i), 1500, 90)); // run in segment 94
+            for (int i = 0; i < 4; i++)
+                samples.Add(Sample(t0.AddSeconds(-3 + i), 2500, 50));    // run in segment 95
+
+            ActivitySummary summary = ActivityStats.Compute(samples, windowEnd);
+            Assert(summary.CoveredSeconds == 9.0, $"covered 9 s (got {summary.CoveredSeconds})");
+            Assert(summary.Above1000Seconds == 9.0, $"above 1000 MHz: 9 s (got {summary.Above1000Seconds})");
+            Assert(summary.Above2000Seconds == 4.0, $"above 2000 MHz: 4 s (got {summary.Above2000Seconds})");
+            Assert(summary.HighLoadSeconds == 5.0, $"high load: 5 s (got {summary.HighLoadSeconds})");
+            Assert(summary.Segments.Count == ActivityStats.SegmentCount, "96 timeline segments");
+
+            ActivitySegment seg94 = summary.Segments[94];
+            ActivitySegment seg95 = summary.Segments[95];
+            Assert(seg94.CoveredSeconds == 5.0 && seg94.Above1000Seconds == 5.0 && seg94.HighLoadSeconds == 5.0,
+                $"segment 94 (got {seg94})");
+            Assert(seg95.CoveredSeconds == 4.0 && seg95.Above1000Seconds == 4.0 && seg95.HighLoadSeconds == 0,
+                $"segment 95 (got {seg95})");
+            Assert(summary.Segments[0].CoveredSeconds == 0, "segment 0 has no coverage");
+        });
+
+        Check("activity: telemetry CSV loader parses BOM, header, rows and skips junk", () =>
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "sparx-activity-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            try
+            {
+                static DateTimeOffset Ts(int hour, int minute, int second)
+                {
+                    var wall = new DateTime(2026, 12, 16, hour, minute, second);
+                    return new DateTimeOffset(wall, TimeZoneInfo.Local.GetUtcOffset(wall));
+                }
+
+                const string header = "timestamp,clock_mhz,clock_mem_mhz,util_gpu_pct,util_mem_pct,temp_c," +
+                                      "power_draw_w,power_limit_w,mem_used_mib,mem_total_mib,pstate,status";
+
+                // BOM + header + two good rows (one with empty clock) + one truncated row
+                File.WriteAllText(Path.Combine(dir, "gpu-telemetry.csv"),
+                    "\uFEFF" + header + "\r\n" +
+                    "2026-12-16 10:00:00.000,1500,,90,0,60.5,20,,100,1000,P0,OK\r\n" +
+                    "2026-12-16 10:00:01.000,,,5,0,55,,10,,100,1000,P8,OK\r\n" +
+                    "2026-12-16 10:00:02.000,1500\r\n");
+
+                // Rotated generation: one row before the window, one at its boundary
+                File.WriteAllText(Path.Combine(dir, "gpu-telemetry-001.csv"),
+                    header + "\r\n" +
+                    "2026-12-16 08:59:59.000,1500,,90,0,60,20,,100,1000,P0,OK\r\n" +
+                    "2026-12-16 09:00:00.000,2100,,95,0,70,30,,100,1000,P0,OK\r\n");
+
+                // Unrelated file must be ignored by the gpu-telemetry*.csv pattern
+                File.WriteAllText(Path.Combine(dir, "anomalies.csv"), "start_local,end_local\n");
+
+                DateTimeOffset windowStart = Ts(9, 0, 0);
+                DateTimeOffset windowEnd = Ts(11, 0, 0);
+                List<GpuSample> samples = ActivityStats.LoadWindowSamples(dir, windowStart, windowEnd);
+
+                Assert(samples.Count == 3, $"3 in-window samples (got {samples.Count})");
+                Assert(samples.Any(s => s.Timestamp == Ts(9, 0, 0) && s.ClockGpuMhz == 2100 && s.UtilizationGpuPct == 95),
+                    "row from the rotated file parsed");
+                Assert(samples.Any(s => s.Timestamp == Ts(10, 0, 0) && s.ClockGpuMhz == 1500 && s.UtilizationGpuPct == 90),
+                    "BOM + header file: first data row parsed");
+                Assert(samples.Any(s => s.Timestamp == Ts(10, 0, 1) && s.ClockGpuMhz is null && s.UtilizationGpuPct == 5),
+                    "empty clock field -> null");
+                Assert(!samples.Any(s => s.Timestamp == Ts(8, 59, 59)), "out-of-window row skipped");
+
+                // End-to-end over the loaded rows: only the two 1 s-apart rows are
+                // close enough to attribute an interval; the trailing gap is stale.
+                ActivitySummary summary = ActivityStats.Compute(samples, windowEnd);
+                Assert(summary.CoveredSeconds == 1.0, $"covered 1 s (got {summary.CoveredSeconds})");
+                Assert(summary.Above1000Seconds == 1.0, $"above 1000 MHz: 1 s (got {summary.Above1000Seconds})");
+                Assert(summary.HighLoadSeconds == 1.0, $"high load: 1 s (got {summary.HighLoadSeconds})");
+            }
+            finally
+            {
+                try { Directory.Delete(dir, true); } catch { }
+            }
+        });
+
         // --- output ---------------------------------------------------------------
 
         Report.AppendLine();

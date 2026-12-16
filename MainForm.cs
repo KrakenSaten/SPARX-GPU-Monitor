@@ -38,6 +38,11 @@ public sealed class MainForm : DpiScaledForm
     private Button _pauseButton = null!;
 
     private readonly Dictionary<string, Label> _statValues = new();
+    private readonly List<(Label Time, Label Percent)> _activityRows = new();
+    private ActivityTimeline _activityTimeline = null!;
+    private System.Windows.Forms.Timer _activityTimer = null!;
+    private RowStyle _activityTimelineRow = null!;
+    private int _activityGeneration;
     private bool _suppressTopMostEvent;
     private RowStyle _chartRow = null!;
     private bool _recentered;
@@ -64,11 +69,28 @@ public sealed class MainForm : DpiScaledForm
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = Theme.Back;
         ForeColor = Theme.Text;
-        ClientSize = new Size(400, 540);
+        ClientSize = new Size(400, 680);
         TopMost = _controller.Settings.AlwaysOnTop;
 
         BuildUi();
         NativeTitleBar.EnableDarkTitleBar(this);
+
+        // The 24 h activity section is computed from the CSV telemetry in the
+        // background; refresh it on show and once a minute while visible.
+        _activityTimer = new System.Windows.Forms.Timer { Interval = 60_000 };
+        _activityTimer.Tick += (_, _) => RefreshActivityStats();
+        VisibleChanged += (_, _) =>
+        {
+            if (Visible)
+            {
+                _activityTimer.Start();
+                RefreshActivityStats();
+            }
+            else
+            {
+                _activityTimer.Stop();
+            }
+        };
 
         Load += (_, _) => UpdateWrapWidths();
         SizeChanged += (_, _) => UpdateWrapWidths();
@@ -103,6 +125,75 @@ public sealed class MainForm : DpiScaledForm
 
     public void SetPauseButtonText(bool paused) =>
         _pauseButton.Text = paused ? "Resume" : "Pause";
+
+    // --- GPU activity — last 24 hours -----------------------------------------
+
+    /// <summary>
+    /// Recomputes the rolling 24 h activity statistics from the CSV telemetry
+    /// on a background thread. Only the newest computation is applied (a slow
+    /// scan can never overwrite a newer result).
+    /// </summary>
+    private void RefreshActivityStats()
+    {
+        int generation = ++_activityGeneration;
+        string logDirectory = _controller.LogDirectory;
+
+        Task.Run(() =>
+        {
+            ActivitySummary? summary = null;
+            try
+            {
+                DateTimeOffset now = DateTimeOffset.Now;
+                summary = ActivityStats.ComputeRecent(logDirectory, now);
+            }
+            catch
+            {
+                // best-effort: keep showing the previous values
+            }
+            if (summary is null) return;
+            ActivitySummary result = summary;
+
+            try
+            {
+                if (IsDisposed || !IsHandleCreated) return; // refreshed again on show
+                BeginInvoke(() =>
+                {
+                    if (generation == _activityGeneration && !IsDisposed)
+                        ApplyActivitySummary(result);
+                });
+            }
+            catch
+            {
+                // UI thread is shutting down
+            }
+        });
+    }
+
+    private void ApplyActivitySummary(ActivitySummary summary)
+    {
+        double windowSeconds = ActivityStats.WindowSeconds;
+        double[] values =
+        {
+            summary.Above1000Seconds,
+            summary.Above2000Seconds,
+            summary.HighLoadSeconds,
+            summary.CoveredSeconds,
+        };
+        for (int i = 0; i < _activityRows.Count && i < values.Length; i++)
+        {
+            _activityRows[i].Time.Text = FormatActivityDuration(values[i]);
+            _activityRows[i].Percent.Text =
+                (values[i] / windowSeconds * 100.0).ToString("0.0", CultureInfo.InvariantCulture) + "%";
+        }
+        _activityTimeline.SetSummary(summary);
+    }
+
+    private static string FormatActivityDuration(double seconds)
+    {
+        if (seconds < 0) seconds = 0;
+        int minutes = (int)Math.Floor(seconds / 60);
+        return $"{minutes / 60}h {minutes % 60}m";
+    }
 
     public void ApplySnapshot(UiSnapshot snap)
     {
@@ -188,6 +279,7 @@ public sealed class MainForm : DpiScaledForm
     {
         base.OnScaled(factor);
         _chartRow.Height = 96f * factor; // design band height x DPI factor
+        _activityTimelineRow.Height = 36f * factor;
         if (!_recentered && IsHandleCreated)
         {
             _recentered = true;
@@ -411,10 +503,123 @@ public sealed class MainForm : DpiScaledForm
         }
         root.Controls.Add(stats, 0, 6);
 
-        // --- row 7: spacer (Percent) — keeps the footer always visible ------------
+        // --- row 7: GPU activity — last 24 hours ----------------------------------
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        var activity = new TableLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1,
+            BackColor = Theme.Back,
+            Margin = new Padding(0, 8, 0, 0),
+        };
+        activity.Paint += (_, e) =>
+        {
+            using Pen pen = new(Theme.Border);
+            e.Graphics.DrawLine(pen, 16, 0, activity.Width - 16, 0); // top separator
+        };
+        activity.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // header
+        activity.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // stat rows
+        _activityTimelineRow = new RowStyle(SizeType.Absolute, 36f); // scaled in OnScaled
+        activity.RowStyles.Add(_activityTimelineRow);
+
+        var activityHeader = new Label
+        {
+            AutoSize = true,
+            Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+            ForeColor = Theme.Text,
+            Text = "GPU ACTIVITY — LAST 24 HOURS",
+            BackColor = Theme.Back,
+            Margin = new Padding(16, 8, 0, 2),
+        };
+        activity.Controls.Add(activityHeader);
+        activity.SetColumn(activityHeader, 0);
+        activity.SetRow(activityHeader, 0);
+
+        var activityGrid = new TableLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 3,
+            BackColor = Theme.Back,
+        };
+        activityGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 52f));
+        activityGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 24f));
+        activityGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 24f));
+
+        foreach (string rowLabel in new[]
+        {
+            "Clock > 1000 MHz",
+            "Clock > 2000 MHz",
+            "GPU load ≥ 80%",
+            "Monitoring coverage",
+        })
+        {
+            activityGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            int row = activityGrid.RowStyles.Count - 1;
+
+            var labelControl = new Label
+            {
+                AutoSize = true,
+                ForeColor = Theme.Muted,
+                Text = rowLabel,
+                Margin = new Padding(16, 1, 0, 1),
+            };
+            activityGrid.Controls.Add(labelControl);
+            activityGrid.SetColumn(labelControl, 0);
+            activityGrid.SetRow(labelControl, row);
+
+            var timeValue = new Label
+            {
+                AutoSize = true,
+                Anchor = AnchorStyles.Right,
+                ForeColor = Theme.Text,
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                Text = "—",
+                Margin = new Padding(0, 1, 14, 1),
+            };
+            activityGrid.Controls.Add(timeValue);
+            activityGrid.SetColumn(timeValue, 1);
+            activityGrid.SetRow(timeValue, row);
+
+            var percentValue = new Label
+            {
+                AutoSize = true,
+                Anchor = AnchorStyles.Right,
+                ForeColor = Theme.Muted,
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                Text = "—",
+                Margin = new Padding(0, 1, 16, 1),
+            };
+            activityGrid.Controls.Add(percentValue);
+            activityGrid.SetColumn(percentValue, 2);
+            activityGrid.SetRow(percentValue, row);
+
+            _activityRows.Add((timeValue, percentValue));
+        }
+        activity.Controls.Add(activityGrid);
+        activity.SetColumn(activityGrid, 0);
+        activity.SetRow(activityGrid, 1);
+
+        var timelineHost = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Theme.Back,
+            Padding = new Padding(16, 2, 16, 6),
+            Margin = new Padding(0),
+        };
+        _activityTimeline = new ActivityTimeline { Dock = DockStyle.Fill };
+        timelineHost.Controls.Add(_activityTimeline);
+        activity.Controls.Add(timelineHost);
+        activity.SetColumn(timelineHost, 0);
+        activity.SetRow(timelineHost, 2);
+
+        root.Controls.Add(activity, 0, 7);
+
+        // --- row 8: spacer (Percent) — keeps the footer always visible ------------
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
-        // --- row 8: footer — two rows with percent columns -----------------------
+        // --- row 9: footer — two rows with percent columns -----------------------
         // One row of checkbox + 3 buttons needs ~540 px at design scale and clips
         // in the 400 px panel. Two rows with 50/50 percent columns always fit:
         // column widths are relative to the container, so the fit is preserved at
@@ -481,7 +686,7 @@ public sealed class MainForm : DpiScaledForm
         footer.SetRow(buttonRow, 1);
         footer.SetColumnSpan(buttonRow, 2);
 
-        root.Controls.Add(footer, 0, 8);
+        root.Controls.Add(footer, 0, 9);
     }
 
     /// <summary>Small circular status indicator.</summary>

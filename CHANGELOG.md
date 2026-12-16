@@ -5,6 +5,33 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-16
+
+### Added
+
+- **GPU activity — last 24 hours** section in the monitoring panel: the rolling
+  24 h accumulated time above 1000 MHz, above 2000 MHz and at ≥ 80 % GPU
+  utilization, plus total monitoring coverage — each shown as `Xh Ym` and as a
+  percentage of the 24 h window — with a two-strip activity timeline (96
+  segments of 15 minutes: clock activity on top, load below, `-24 h` … `now`).
+- The statistics are computed from the existing rotating `gpu-telemetry*.csv`
+  files: no additional GPU polling, no additional `nvidia-smi` processes and no
+  additional storage. Application downtime, Windows sleep and telemetry outages
+  (intervals > 3 s) count as missing coverage, never as idle GPU time; the
+  trailing interval is only attributed while the last sample is fresh.
+  Refreshed when the panel is shown and once a minute while visible; the
+  numbers survive application restarts because the CSV logs are the source.
+- Self-test coverage for the activity computation (steady cadence, gap →
+  missing coverage, null fields, threshold boundaries, unsorted/out-of-window
+  input, stale trailing samples, timeline segment accumulation) and for the
+  telemetry CSV loader (BOM, header, junk lines, truncation).
+
+### Changed
+
+- The monitoring panel grew from 400×540 to 400×680 design pixels to host the
+  new section; the activity timeline row is an absolute band that is re-scaled
+  on every DPI change, like the 60 s chart row.
+
 ## [0.1.0] - 2026-12-13
 
 ### Added
