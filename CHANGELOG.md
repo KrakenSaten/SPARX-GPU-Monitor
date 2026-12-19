@@ -5,6 +5,30 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-19
+
+### Added
+
+- **Early warning: power reading lost under load.** A second, independent
+  detector watches for the reported GPU power draw collapsing below 1.5 W while
+  the GPU is still at ≥ 90 % utilization and ≥ 1500 MHz, sustained for 10 s. On
+  the reference machine this state preceded 7 of 8 observed frequency-limit
+  episodes by between one minute and several hours. The warning shows as an
+  amber tray icon, an amber `EARLY WARNING` badge and status line in the panel,
+  a tray notification, an `EARLY WARNING` line in `app.log` and the status
+  value `PREWARN` in the telemetry CSV.
+- The warning latches: idle samples and the low-clock state neither raise nor
+  clear it. It clears only when a loaded sample shows the power reading alive
+  again (≥ 5 W, three samples in a row) or when monitoring is paused. An idle GPU at ~1 W never
+  triggers, and a missing power reading (`[N/A]`) never triggers.
+- Self-test coverage for the early warning (trigger window, idle neutrality,
+  latching, clearing, interrupted streaks, missing fields, reset).
+
+### Notes
+
+- Like the anomaly alert, the early warning is an observation of what the
+  telemetry reports, not a diagnosis of a hardware cause.
+
 ## [0.2.0] - 2026-12-16
 
 ### Added

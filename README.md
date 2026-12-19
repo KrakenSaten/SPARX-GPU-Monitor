@@ -81,6 +81,34 @@ Design guarantees:
 
 All three parameters are configurable in Settings and take effect immediately.
 
+## Early warning — power reading lost under load
+
+On the development machine most frequency-limit episodes were preceded by a distinct
+state: the **reported GPU power draw collapses to ~0 W while the GPU is still fully
+loaded at a normal clock**, and it stays there until the machine is restarted. The
+frequency limit followed between one minute and several hours later (7 of 8 observed
+cases).
+
+An early warning is raised when **all** of the following hold for consecutive loaded
+samples:
+
+| Parameter | Value | Meaning |
+|---|---|---|
+| Min utilization | 90 % | GPU utilization at or above this value |
+| Min clock | 1500 MHz | GPU clock at or above this value (the low-clock state belongs to the anomaly detector) |
+| Dead power | 1.5 W | reported power draw **below** this value |
+| Sustained | 10 s | qualifying samples must span at least this long |
+
+- **An idle GPU never triggers** — ~1 W at idle is normal, so idle samples are neutral:
+  they neither raise nor clear the warning.
+- **The warning latches.** It clears only when a loaded sample shows the power reading
+  alive again (≥ 5 W, three samples in a row) or when monitoring is paused.
+- A missing power reading (`[N/A]`) never triggers.
+- Shown as an amber tray icon, an amber `EARLY WARNING` badge and status line, one
+  Windows notification, an `EARLY WARNING` line in `app.log`, and the status value
+  `PREWARN` in the telemetry CSV.
+- Like the anomaly alert, this is an observation of reported telemetry, not a diagnosis.
+
 ## GPU activity — last 24 hours
 
 The monitoring panel shows how much of the previous 24 hours the GPU spent at

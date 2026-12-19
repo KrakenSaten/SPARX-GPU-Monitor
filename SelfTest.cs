@@ -180,6 +180,84 @@ public static class SelfTest
             Assert(counters.Started == 1, "660 MHz below a 700 MHz threshold triggers");
         });
 
+        // --- power-telemetry early warning -------------------------------------------
+
+        Check("prewarn: loaded GPU with dead power reading triggers once after the window", () =>
+        {
+            var w = new PowerTelemetryWatch();
+            int started = 0, cleared = 0;
+            w.WarningStarted += _ => started++;
+            w.WarningCleared += _ => cleared++;
+
+            for (int i = 0; i < 20; i++) w.Feed(PowerSample(t0.AddSeconds(i), 2400, 96, 45));
+            Assert(started == 0, "healthy load never warns");
+            for (int i = 0; i < 9; i++) w.Feed(PowerSample(t0.AddSeconds(20 + i), 2440, 96, 0.15));
+            Assert(started == 0, "under 10 s of blind samples does not warn");
+            for (int i = 9; i < 30; i++) w.Feed(PowerSample(t0.AddSeconds(20 + i), 2440, 96, 0.15));
+            Assert(started == 1 && w.IsWarningActive, "sustained blind load warns exactly once");
+            Assert(w.CurrentEpisode!.Start == t0.AddSeconds(20), "episode starts at the first blind sample");
+            Assert(cleared == 0, "no clear while blind");
+        });
+
+        Check("prewarn: idle low power never triggers and never clears", () =>
+        {
+            var w = new PowerTelemetryWatch();
+            int started = 0, cleared = 0;
+            w.WarningStarted += _ => started++;
+            w.WarningCleared += _ => cleared++;
+
+            for (int i = 0; i < 60; i++) w.Feed(PowerSample(t0.AddSeconds(i), 560, 5, 0.9));
+            Assert(started == 0, "idle GPU at ~1 W is normal");
+
+            for (int i = 0; i < 15; i++) w.Feed(PowerSample(t0.AddSeconds(100 + i), 2440, 96, 0.15));
+            Assert(started == 1, "warning raised");
+            for (int i = 0; i < 60; i++) w.Feed(PowerSample(t0.AddSeconds(200 + i), 560, 5, 0.0));
+            Assert(w.IsWarningActive && cleared == 0, "warning latches through idle");
+            for (int i = 0; i < 30; i++) w.Feed(PowerSample(t0.AddSeconds(300 + i), 663, 96, 0.0));
+            Assert(w.IsWarningActive && cleared == 0, "the low-clock state does not clear it either");
+        });
+
+        Check("prewarn: a living power reading under load clears the warning", () =>
+        {
+            var w = new PowerTelemetryWatch();
+            int started = 0, cleared = 0;
+            w.WarningStarted += _ => started++;
+            w.WarningCleared += _ => cleared++;
+
+            for (int i = 0; i < 15; i++) w.Feed(PowerSample(t0.AddSeconds(i), 2440, 96, 0.15));
+            Assert(started == 1, "warning raised");
+            w.Feed(PowerSample(t0.AddSeconds(20), 2300, 96, 3.0));
+            Assert(w.IsWarningActive, "power between the thresholds does not clear");
+            w.Feed(PowerSample(t0.AddSeconds(21), 2300, 96, 48));
+            w.Feed(PowerSample(t0.AddSeconds(22), 2440, 96, 0.15));
+            Assert(w.IsWarningActive && cleared == 0, "one stray live reading does not clear");
+            for (int i = 0; i < 3; i++) w.Feed(PowerSample(t0.AddSeconds(23 + i), 2300, 96, 48));
+            Assert(!w.IsWarningActive && cleared == 1, "three live readings in a row under load clear");
+        });
+
+        Check("prewarn: interrupted streaks, missing power and low clocks do not trigger", () =>
+        {
+            var w = new PowerTelemetryWatch();
+            int started = 0;
+            w.WarningStarted += _ => started++;
+
+            for (int i = 0; i < 40; i++)
+                w.Feed(PowerSample(t0.AddSeconds(i), 2440, 96, i % 8 == 7 ? 45 : 0.15));
+            Assert(started == 0, "a live reading every 8 s keeps breaking the streak");
+
+            for (int i = 0; i < 40; i++)
+                w.Feed(new GpuSample { Timestamp = t0.AddSeconds(100 + i), ClockGpuMhz = 2440, UtilizationGpuPct = 96 });
+            Assert(started == 0, "missing power reading ([N/A]) never triggers");
+
+            for (int i = 0; i < 40; i++) w.Feed(PowerSample(t0.AddSeconds(200 + i), 663, 96, 0.0));
+            Assert(started == 0, "the frequency-limit state itself is left to the anomaly detector");
+
+            w.Feed(PowerSample(t0.AddSeconds(300), 2440, 96, 0.15));
+            w.Reset();
+            for (int i = 1; i < 9; i++) w.Feed(PowerSample(t0.AddSeconds(300 + i), 2440, 96, 0.15));
+            Assert(started == 0, "Reset drops a pending streak");
+        });
+
         // --- 24 h activity statistics ----------------------------------------------
 
         Check("activity: steady cadence attributes elapsed time to the earlier sample", () =>
@@ -412,6 +490,16 @@ public static class SelfTest
         PowerDrawW = 20,
         MemoryUsedMib = 1000,
         MemoryTotalMib = 98304,
+        PerfState = "P0",
+    };
+
+    private static GpuSample PowerSample(DateTimeOffset ts, double clock, double util, double power) => new()
+    {
+        Timestamp = ts,
+        ClockGpuMhz = clock,
+        UtilizationGpuPct = util,
+        TemperatureC = 70,
+        PowerDrawW = power,
         PerfState = "P0",
     };
 

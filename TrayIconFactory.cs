@@ -18,7 +18,7 @@ public static class TrayIconFactory
     private static Icon? _currentIcon;
     private static IntPtr _currentHandle;
 
-    public static Icon Create(double? clockMhz, bool anomaly, bool paused, bool hasData)
+    public static Icon Create(double? clockMhz, bool anomaly, bool paused, bool hasData, bool warning = false)
     {
         const int size = 32;
         using Bitmap bmp = new(size, size, PixelFormat.Format32bppArgb);
@@ -51,7 +51,7 @@ public static class TrayIconFactory
             else
             {
                 text = (clockMhz.Value / 1000.0).ToString("0.00", CultureInfo.InvariantCulture);
-                color = anomaly ? Theme.Red : Theme.Green;
+                color = anomaly ? Theme.Red : warning ? Theme.Amber : Theme.Green;
             }
 
             using Brush brush = new SolidBrush(color);

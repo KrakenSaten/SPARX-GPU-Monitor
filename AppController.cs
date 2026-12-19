@@ -14,6 +14,7 @@ public sealed class AppController : IDisposable
     private readonly AppSettings _settings;
     private readonly NvSmiMonitor _monitor;
     private readonly AnomalyDetector _detector;
+    private readonly PowerTelemetryWatch _powerWatch = new();
     private readonly TelemetryLogger _logger;
     private readonly PowerBroadcastWindow _powerWindow;
 
@@ -25,7 +26,7 @@ public sealed class AppController : IDisposable
     private System.Windows.Forms.Timer? _uiTimer;
 
     private readonly List<AnomalyEvent> _recentAnomalies = new(); // UI thread only
-    private (int Clock, bool Anomaly, bool Paused, bool HasData)? _iconKey;
+    private (int Clock, bool Anomaly, bool Warning, bool Paused, bool HasData)? _iconKey;
     private MonitorStatus _lastLoggedStatus = MonitorStatus.Stopped;
     private bool _disposed;
 
@@ -68,6 +69,8 @@ public sealed class AppController : IDisposable
         _monitor.StatusChanged += OnStatusChanged;
         _detector.AnomalyStarted += OnAnomalyStarted;
         _detector.AnomalyRecovered += OnAnomalyRecovered;
+        _powerWatch.WarningStarted += OnPowerWarningStarted;
+        _powerWatch.WarningCleared += OnPowerWarningCleared;
         _powerWindow.SystemResumed += OnSystemResumed;
 
         BuildTray();
@@ -143,11 +146,12 @@ public sealed class AppController : IDisposable
         var key = (
             Clock: s?.ClockGpuMhz is double m ? (int)Math.Round(m) : -1,
             Anomaly: _detector.IsAnomalyActive,
+            Warning: _powerWatch.IsWarningActive,
             Paused: _monitor.IsPaused,
             HasData: s is not null);
         if (_iconKey == key) return;
         _iconKey = key;
-        _tray.Icon = TrayIconFactory.Create(s?.ClockGpuMhz, key.Anomaly, key.Paused, key.HasData);
+        _tray.Icon = TrayIconFactory.Create(s?.ClockGpuMhz, key.Anomaly, key.Paused, key.HasData, key.Warning);
     }
 
     private void UpdateTrayTooltip()
@@ -164,6 +168,7 @@ public sealed class AppController : IDisposable
 
         if (_monitor.IsPaused) tip += "\n(monitoring paused)";
         else if (_detector.IsAnomalyActive) tip += "\npossible frequency limitation (see monitor)";
+        else if (_powerWatch.IsWarningActive) tip += "\nearly warning: power reading lost under load";
 
         _tray.Text = Truncate(tip, 127);
     }
@@ -173,7 +178,8 @@ public sealed class AppController : IDisposable
     private void OnSample(GpuSample sample)
     {
         bool qualifies = _detector.Feed(sample);
-        _logger.WriteTelemetry(sample, _detector.IsAnomalyActive ? "ANOMALY" : "OK");
+        bool powerWarning = _powerWatch.Feed(sample);
+        _logger.WriteTelemetry(sample, _detector.IsAnomalyActive ? "ANOMALY" : powerWarning ? "PREWARN" : "OK");
 
         SafeUiInvoke(() => _panel?.AppendChartPoint(sample.Timestamp, sample.ClockGpuMhz, qualifies));
         SafeUiInvoke(UpdateTrayIcon);
@@ -228,6 +234,39 @@ public sealed class AppController : IDisposable
         });
     }
 
+    private void OnPowerWarningStarted(PowerTelemetryEvent warning)
+    {
+        _logger.AppLog($"EARLY WARNING started {warning.Start:yyyy-MM-dd HH:mm:ss} " +
+                       $"(power < {_powerWatch.DeadPowerW:0.#} W while util ≥ {_powerWatch.MinUtilizationPct:0}% and " +
+                       $"clock ≥ {_powerWatch.MinClockMhz:0} MHz, sustained {_powerWatch.SustainedSeconds:0} s; " +
+                       $"clock {warning.ClockMhzAtStart:0} MHz, temp {warning.TemperatureCAtStart:0.#} °C)");
+
+        SafeUiInvoke(() =>
+        {
+            _tray?.ShowBalloonTip(
+                15000,
+                "SPARX GPU Monitor — early warning",
+                $"Reported GPU power fell below {_powerWatch.DeadPowerW:0.#} W while the GPU is still fully loaded " +
+                $"(since {warning.Start.ToLocalTime():HH:mm:ss}). On this machine a frequency limit has usually " +
+                "followed within minutes to hours. Finish the current job, let the GPU idle, then shut down fully " +
+                "and start again. This is an observation, not a diagnosis.",
+                ToolTipIcon.Warning);
+            UpdateTrayIcon();
+            UpdateTrayTooltip();
+        });
+    }
+
+    private void OnPowerWarningCleared(PowerTelemetryEvent warning)
+    {
+        _logger.AppLog($"EARLY WARNING cleared {warning.End:yyyy-MM-dd HH:mm:ss} " +
+                       $"(power reading alive again under load after {warning.DurationSeconds:0} s)");
+        SafeUiInvoke(() =>
+        {
+            UpdateTrayIcon();
+            UpdateTrayTooltip();
+        });
+    }
+
     private void OnSystemResumed()
     {
         _logger.AppLog("system resume detected — restarting telemetry process");
@@ -256,6 +295,9 @@ public sealed class AppController : IDisposable
             }
 
             _detector.Reset();
+            if (_powerWatch.IsWarningActive)
+                _logger.AppLog("EARLY WARNING state dropped by pause");
+            _powerWatch.Reset();
             _monitor.Pause();
             _logger.AppLog("monitoring paused");
         }
@@ -361,6 +403,7 @@ public sealed class AppController : IDisposable
             _monitor.Status,
             _monitor.StatusDetail,
             _detector.IsAnomalyActive,
+            _powerWatch.CurrentEpisode,
             last,
             commitUsed,
             commitLimit));
