@@ -435,6 +435,146 @@ public static class SelfTest
             }
         });
 
+        // --- automatic restart policy -------------------------------------------------
+
+        Check("restart: disabled policy never starts a countdown", () =>
+        {
+            var p = new AutoRestartPolicy { Enabled = false };
+            Assert(p.OnAnomalyStarted(t0) == AutoRestartDecision.Disabled, "decision Disabled");
+            Assert(!p.IsCountingDown && !p.IsDue(t0.AddHours(1)), "no countdown, never due");
+        });
+
+        Check("restart: anomaly starts one 5-minute countdown that is due exactly at the deadline", () =>
+        {
+            var p = new AutoRestartPolicy { Enabled = true };
+            Assert(p.OnAnomalyStarted(t0) == AutoRestartDecision.CountdownStarted, "countdown started");
+            Assert(p.Deadline == t0.AddMinutes(5), $"deadline t0+5 min (got {p.Deadline})");
+            Assert(!p.IsDue(t0.AddSeconds(299)), "not due at 4:59");
+            Assert(p.Remaining(t0.AddSeconds(240)) == TimeSpan.FromSeconds(60), "1:00 remaining at 4:00");
+            Assert(p.IsDue(t0.AddMinutes(5)), "due at 5:00");
+            Assert(p.Remaining(t0.AddMinutes(6)) == TimeSpan.Zero, "remaining never negative");
+        });
+
+        Check("restart: later anomalies neither extend nor restart a running countdown", () =>
+        {
+            var p = new AutoRestartPolicy { Enabled = true };
+            p.OnAnomalyStarted(t0);
+            Assert(p.OnAnomalyStarted(t0.AddMinutes(3)) == AutoRestartDecision.AlreadyCountingDown, "already counting");
+            Assert(p.Deadline == t0.AddMinutes(5), "deadline unchanged");
+        });
+
+        Check("restart: cancel stops the countdown and a new anomaly can start a fresh one", () =>
+        {
+            var p = new AutoRestartPolicy { Enabled = true };
+            p.OnAnomalyStarted(t0);
+            Assert(p.Cancel(), "cancel reports a running countdown");
+            Assert(!p.Cancel(), "second cancel is a no-op");
+            Assert(!p.IsDue(t0.AddMinutes(10)), "not due after cancel");
+            Assert(p.OnAnomalyStarted(t0.AddMinutes(10)) == AutoRestartDecision.CountdownStarted, "fresh countdown");
+            Assert(p.Deadline == t0.AddMinutes(15), "fresh deadline");
+        });
+
+        Check("restart: loop guard blocks a new countdown within 60 min of the last automatic restart", () =>
+        {
+            var p = new AutoRestartPolicy { Enabled = true, LastAutoRestart = t0 };
+            Assert(p.OnAnomalyStarted(t0.AddMinutes(3)) == AutoRestartDecision.SuppressedRecentRestart, "suppressed at +3 min");
+            Assert(p.OnAnomalyStarted(t0.AddMinutes(59)) == AutoRestartDecision.SuppressedRecentRestart, "suppressed at +59 min");
+            Assert(!p.IsCountingDown, "no countdown while suppressed");
+            Assert(p.OnAnomalyStarted(t0.AddMinutes(60)) == AutoRestartDecision.CountdownStarted, "allowed at +60 min");
+        });
+
+        Check("restart: marking the restart records the time and clears the countdown", () =>
+        {
+            var p = new AutoRestartPolicy { Enabled = true };
+            p.OnAnomalyStarted(t0);
+            p.MarkRestarting(t0.AddMinutes(5));
+            Assert(p.LastAutoRestart == t0.AddMinutes(5), "time recorded");
+            Assert(!p.IsCountingDown, "countdown cleared");
+            Assert(p.OnAnomalyStarted(t0.AddMinutes(6)) == AutoRestartDecision.SuppressedRecentRestart, "guard active right after");
+        });
+
+        Check("restart: a marker in the future (clock change) does not block forever", () =>
+        {
+            var p = new AutoRestartPolicy { Enabled = true, LastAutoRestart = t0.AddDays(1) };
+            Assert(p.OnAnomalyStarted(t0) == AutoRestartDecision.CountdownStarted, "future marker ignored");
+        });
+
+        Check("restart: replay of 2026-12-24 21:34 (6 s blip, then ~2400 MHz under load) cancels instead of restarting", () =>
+        {
+            var p = new AutoRestartPolicy { Enabled = true, Delay = TimeSpan.FromMinutes(2) };
+            DateTimeOffset a = t0;                                   // anomaly confirmed (21:34:43)
+            p.OnAnomalyStarted(a);
+            Assert(p.OnSample(a, 663, 95) == AutoRestartSampleResult.None, "low loaded sample: nothing");
+            AutoRestartSampleResult r = AutoRestartSampleResult.None;
+            int i = 1;
+            for (; i <= 40 && r == AutoRestartSampleResult.None; i++)
+                r = p.OnSample(a.AddSeconds(i), i == 8 ? 2398 : 2390, i == 8 ? 88 : 95);
+            Assert(r == AutoRestartSampleResult.RecoveredCancelled, "recovery detected");
+            Assert(i - 1 == 31, $"cancelled after 30 s of healthy load (sample {i - 1})");
+            Assert(!p.IsCountingDown && !p.ShouldRestartNow(a.AddMinutes(2), true), "no countdown, no restart");
+        });
+
+        Check("restart: deadline with the anomaly still active restarts (2026-12-24 18:23 case)", () =>
+        {
+            var p = new AutoRestartPolicy { Enabled = true, Delay = TimeSpan.FromMinutes(2) };
+            p.OnAnomalyStarted(t0);
+            for (int i = 0; i < 120; i += 1) p.OnSample(t0.AddSeconds(i), i % 40 < 30 ? 663 : 2400, 95); // healthy < 30 s each time
+            Assert(p.IsCountingDown, "never 30 s of healthy load: still counting");
+            Assert(p.ShouldRestartNow(t0.AddMinutes(2), anomalyActive: true), "restart at deadline");
+        });
+
+        Check("restart: idle samples are neutral and a loaded low clock resets the recovery streak", () =>
+        {
+            var p = new AutoRestartPolicy { Enabled = true };
+            p.OnAnomalyStarted(t0);
+            p.OnSample(t0.AddSeconds(1), 2400, 95);
+            p.OnSample(t0.AddSeconds(10), 663, 5);                 // idle 663: neutral
+            p.OnSample(t0.AddSeconds(20), null, 95);               // missing field: neutral
+            Assert(p.HealthyLoadedSpan == TimeSpan.FromSeconds(0), "span from first healthy sample only");
+            p.OnSample(t0.AddSeconds(25), 2400, 95);
+            Assert(p.HealthyLoadedSpan == TimeSpan.FromSeconds(24), "idle/missing samples did not break the streak");
+            p.OnSample(t0.AddSeconds(26), 663, 95);                // loaded + low: reset
+            Assert(p.HealthyLoadedSpan == TimeSpan.Zero, "streak reset");
+            Assert(p.OnSample(t0.AddSeconds(50), 2400, 95) == AutoRestartSampleResult.None, "new streak starts at 0");
+            Assert(p.IsCountingDown, "still counting");
+        });
+
+        Check("restart: deadline while idle is held, then resolved by load (recovery cancels, anomaly restarts)", () =>
+        {
+            var p = new AutoRestartPolicy { Enabled = true, Delay = TimeSpan.FromMinutes(2) };
+            p.OnAnomalyStarted(t0);
+            DateTimeOffset due = t0.AddMinutes(2);
+            Assert(p.IsHeld(due, anomalyActive: false) && !p.ShouldRestartNow(due, false), "held, not restarting");
+            Assert(p.ShouldRestartNow(due.AddMinutes(30), anomalyActive: true), "anomaly returns later: restart");
+
+            var q = new AutoRestartPolicy { Enabled = true, Delay = TimeSpan.FromMinutes(2) };
+            q.OnAnomalyStarted(t0);
+            AutoRestartSampleResult r = AutoRestartSampleResult.None;
+            for (int i = 0; i <= 30; i++) r = q.OnSample(due.AddMinutes(10).AddSeconds(i), 2400, 95);
+            Assert(r == AutoRestartSampleResult.RecoveredCancelled && !q.IsCountingDown, "healthy load later: cancelled");
+        });
+
+        Check("restart: samples without a countdown change nothing", () =>
+        {
+            var p = new AutoRestartPolicy { Enabled = true };
+            for (int i = 0; i <= 60; i++)
+                Assert(p.OnSample(t0.AddSeconds(i), 2400, 95) == AutoRestartSampleResult.None, "no result without countdown");
+            Assert(p.OnAnomalyStarted(t0.AddSeconds(61)) == AutoRestartDecision.CountdownStarted, "fresh countdown works");
+            Assert(p.HealthyLoadedSpan == TimeSpan.Zero, "no carried-over streak");
+        });
+
+        Check("restart: settings clamp the delay to 1-60 minutes and default to off / 5 min", () =>
+        {
+            var d = new AppSettings();
+            Assert(!d.AutoRestartOnAnomaly && d.AutoRestartDelayMinutes == 5, "defaults off, 5 min");
+            var s = new AppSettings { AutoRestartDelayMinutes = 0 };
+            s.Clamp();
+            Assert(s.AutoRestartDelayMinutes == 1, "lower clamp");
+            s.AutoRestartDelayMinutes = 500;
+            s.Clamp();
+            Assert(s.AutoRestartDelayMinutes == 60, "upper clamp");
+        });
+
         // --- output ---------------------------------------------------------------
 
         Report.AppendLine();

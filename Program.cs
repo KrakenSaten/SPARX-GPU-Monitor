@@ -14,7 +14,11 @@ internal static class Program
             if (Array.Exists(args, a => string.Equals(a, "--selftest", StringComparison.OrdinalIgnoreCase)))
                 return SelfTest.Run();
 
-            using var mutex = new Mutex(true, SingleInstanceMutexName, out bool createdNew);
+            // --restart-drill: end-to-end rehearsal of the automatic restart (logs only, never restarts,
+            // separate log folder). Runs beside a normal instance.
+            bool drill = Array.Exists(args, a => string.Equals(a, "--restart-drill", StringComparison.OrdinalIgnoreCase));
+
+            using var mutex = new Mutex(true, SingleInstanceMutexName + (drill ? "-Drill" : string.Empty), out bool createdNew);
             if (!createdNew)
                 return 0; // another instance is already running
 
@@ -24,7 +28,7 @@ internal static class Program
             // Must be set before any Control is created on this thread.
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
 
-            using var controller = new AppController();
+            using var controller = new AppController(drill);
             controller.Run();
             return 0;
         }

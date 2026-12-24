@@ -5,6 +5,56 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - 2026-12-24
+
+### Changed
+
+- **The automatic restart now checks that the GPU is still limited.** On
+  2026-12-24 at 21:34 a 6-second low-clock blip started the countdown; the GPU
+  then ran normally (~2,400 MHz at 95 % load) for the full two minutes, yet
+  Windows was restarted. Now:
+  - While the countdown runs, 30 s of normal operation under load (clock above
+    the threshold at ≥ the minimum utilization, no loaded low-clock sample in
+    between) cancels it, with a notification. Idle samples are neutral: a low
+    clock at idle is normal and proves nothing.
+  - When the countdown ends, Windows restarts only if the anomaly is still
+    active. Otherwise the restart is **held** ("RESTART PENDING" in the tooltip):
+    it happens as soon as the anomaly returns, or is cancelled once normal
+    operation under load is seen.
+- Notification texts say that the restart is conditional.
+- Self-test: replays of the 21:34 blip (must cancel) and the 18:23 sustained
+  episode (must restart), idle neutrality, streak reset, held deadline.
+
+## [0.4.0] - 2026-12-23
+
+### Added
+
+- **Optional automatic restart after a frequency anomaly** (Settings → "Restart
+  Windows automatically after an anomaly", off by default; delay 1–60 min,
+  default 5). When an anomaly episode starts, a single countdown begins; when it
+  ends, Windows is restarted with `shutdown.exe /r /f /t 0` (open apps are closed
+  without saving). The countdown keeps running if the episode recovers, because
+  the low-clock state tends to recur.
+- Countdown visibility and control: a tray notification at the start and one
+  minute before the restart, the remaining time in the tray tooltip, and a bold
+  **Cancel automatic restart (m:ss)** item at the top of the tray menu. Pausing
+  monitoring or turning the setting off also cancels it.
+- **Restart-loop guard:** no automatic restart within 60 minutes of the previous
+  one. The time is written to `auto-restart-last.txt` in the log folder *before*
+  the restart is issued; if it cannot be written, the restart is aborted.
+  A suppressed restart is logged and notified.
+- `--restart-drill`: end-to-end rehearsal (every sample counts as an anomaly,
+  20 s countdown, the restart is only logged). Runs beside a normal instance,
+  uses its own `drill-logs` folder and never touches real logs, statistics,
+  settings or the loop-guard marker.
+- Self-test coverage for the restart policy (disabled, deadline, single
+  countdown, cancel, loop guard, future marker, settings clamping).
+
+### Notes
+
+- Like the alerts, the restart is a response to what the telemetry reports, not
+  a diagnosis. Restarting needs no administrator rights.
+
 ## [0.3.0] - 2026-12-19
 
 ### Added

@@ -109,6 +109,27 @@ samples:
   `PREWARN` in the telemetry CSV.
 - Like the anomaly alert, this is an observation of reported telemetry, not a diagnosis.
 
+## Automatic restart after an anomaly (optional, v0.4.0)
+
+Off by default. Turn it on in **Settings → Restart Windows automatically after an anomaly**.
+
+| Step | Behaviour |
+|---|---|
+| Anomaly starts | One countdown begins (default **5 min**, 1–60). Notification + tooltip show the restart time |
+| GPU runs normally under load for 30 s | Countdown **cancelled** (clock above the threshold at ≥ the minimum utilization; idle samples are neutral) |
+| 1 min left | Second notification |
+| Countdown ends, anomaly still active | `shutdown.exe /r /f /t 0`: Windows restarts, **open apps are closed without saving** |
+| Countdown ends, anomaly not active (e.g. idle) | Restart **held**: it happens as soon as the anomaly returns, or is cancelled once the GPU runs normally under load |
+
+- **Cancel:** right-click the tray icon → **Cancel automatic restart (m:ss)** (top of the menu).
+  Pausing monitoring or turning the setting off also cancels.
+- **Restart-loop guard:** no automatic restart within 60 minutes of the previous one
+  (`auto-restart-last.txt` in the log folder, written before the restart; if it cannot be
+  written, the restart is aborted). A suppressed restart is logged and notified.
+- **Rehearsal:** `SPARX-GPU-Monitor.exe --restart-drill` treats every sample as an anomaly,
+  counts down 20 s, logs the restart command instead of running it and exits. It runs beside
+  a normal instance and writes only to `%LOCALAPPDATA%\SPARX-GPU-Monitor\drill-logs`.
+
 ## GPU activity — last 24 hours
 
 The monitoring panel shows how much of the previous 24 hours the GPU spent at
@@ -218,7 +239,7 @@ Results are printed and written to `%TEMP%\sparx-selftest-result.txt`
 - Runs without administrator privileges; **read-only** GPU monitoring.
 - Never modifies GPU clocks, power limits, drivers, firmware, Windows memory
   configuration or any system setting other than the optional HKCU Run key you enable
-  yourself.
+  yourself. The only system action is the optional automatic restart (off by default).
 - Single instance (named mutex); a second launch exits immediately.
 - Terminates the nvidia-smi process cleanly on graceful exit. If the app is hard-killed
   (Task Manager), the loop process may briefly outlive it; end it with
@@ -250,6 +271,7 @@ ActivityTimeline.cs        24 h activity timeline, two GDI+ strips
 NvSmiMonitor.cs            persistent hidden nvidia-smi loop process + supervisor
 NvSmiLineParser.cs         CSV parsing incl. [N/A] handling
 AnomalyDetector.cs         pure detection logic (unit-testable)
+AutoRestartPolicy.cs       countdown + restart-loop guard for the optional auto restart (pure logic)
 TelemetryLogger.cs         rotating CSV telemetry + anomaly/app logs
 MemoryInfo.cs              Windows commit charge (GlobalMemoryStatusEx)
 StartupManager.cs          HKCU Run key (start with Windows)

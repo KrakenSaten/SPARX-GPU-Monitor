@@ -15,6 +15,8 @@ public sealed class SettingsForm : DpiScaledForm
     private readonly TextBox _sustained = null!;
     private readonly CheckBox _alwaysOnTop = null!;
     private readonly CheckBox _startWithWindows = null!;
+    private readonly CheckBox _autoRestart = null!;
+    private readonly TextBox _autoRestartDelay = null!;
     private readonly Label _error = null!;
 
     public event Action<AppSettings>? SettingsSaved;
@@ -32,7 +34,7 @@ public sealed class SettingsForm : DpiScaledForm
         StartPosition = FormStartPosition.CenterParent;
         BackColor = Theme.Back;
         ForeColor = Theme.Text;
-        ClientSize = new Size(360, 300);
+        ClientSize = new Size(360, 450);
 
         var root = new TableLayoutPanel
         {
@@ -95,6 +97,37 @@ public sealed class SettingsForm : DpiScaledForm
         root.Controls.Add(_startWithWindows, 0, row++);
 
         AddAutoSizeRow();
+        _autoRestart = new CheckBox
+        {
+            AutoSize = true,
+            Text = "Restart Windows automatically after an anomaly",
+            ForeColor = Theme.Text,
+            BackColor = Theme.Back,
+            Checked = current.AutoRestartOnAnomaly,
+            Margin = new Padding(16, 10, 0, 4),
+        };
+        root.Controls.Add(_autoRestart, 0, row++);
+
+        AddAutoSizeRow();
+        _autoRestartDelay = MakeTextBox(current.AutoRestartDelayMinutes.ToString("0.#", CultureInfo.CurrentCulture));
+        _autoRestartDelay.Enabled = _autoRestart.Checked;
+        _autoRestart.CheckedChanged += (_, _) => _autoRestartDelay.Enabled = _autoRestart.Checked;
+        root.Controls.Add(MakeFieldRow("Restart after (minutes)", _autoRestartDelay), 0, row++);
+
+        AddAutoSizeRow();
+        var restartHint = new Label
+        {
+            AutoSize = true,
+            ForeColor = Theme.Muted,
+            Font = new Font("Segoe UI", 8.25f),
+            BackColor = Theme.Back,
+            Margin = new Padding(16, 6, 16, 6),
+            Text = "Starts a countdown when an anomaly begins; apps are closed without saving when it ends. " +
+                   "Cancel it from the tray menu. At most one automatic restart per hour.",
+        };
+        root.Controls.Add(restartHint, 0, row++);
+
+        AddAutoSizeRow();
         _error = new Label
         {
             AutoSize = true,
@@ -145,6 +178,7 @@ public sealed class SettingsForm : DpiScaledForm
         {
             int width = Math.Max(200, ClientSize.Width - 32);
             hint.MaximumSize = new Size(width, 0);
+            restartHint.MaximumSize = new Size(width, 0);
             _error.MaximumSize = new Size(width, 0);
         }
 
@@ -192,7 +226,8 @@ public sealed class SettingsForm : DpiScaledForm
 
         if (!TryParseDouble(_threshold.Text, out double threshold) ||
             !TryParseDouble(_utilization.Text, out double utilization) ||
-            !TryParseDouble(_sustained.Text, out double sustained))
+            !TryParseDouble(_sustained.Text, out double sustained) ||
+            !TryParseDouble(_autoRestartDelay.Text, out double restartDelay))
         {
             _error.Text = "Enter valid numbers in all fields.";
             return;
@@ -205,6 +240,8 @@ public sealed class SettingsForm : DpiScaledForm
             SustainedSeconds = sustained,
             AlwaysOnTop = _alwaysOnTop.Checked,
             StartWithWindows = _startWithWindows.Checked,
+            AutoRestartOnAnomaly = _autoRestart.Checked,
+            AutoRestartDelayMinutes = restartDelay,
         };
         result.Clamp();
 
