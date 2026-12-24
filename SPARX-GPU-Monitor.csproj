@@ -11,8 +11,8 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <AssemblyName>SPARX-GPU-Monitor</AssemblyName>
     <RootNamespace>Sparx.GpuMonitor</RootNamespace>
-    <Version>0.2.0</Version>
-    <FileVersion>0.2.0.0</FileVersion>
+    <Version>0.4.1</Version>
+    <FileVersion>0.4.1.0</FileVersion>
     <AssemblyTitle>SPARX GPU Monitor</AssemblyTitle>
     <Product>SPARX GPU Monitor</Product>
     <Description>Lightweight, offline system-tray GPU frequency monitor for Windows 11 ARM64 (NVIDIA, nvidia-smi telemetry).</Description>

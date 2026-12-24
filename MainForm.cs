@@ -10,6 +10,7 @@ public sealed record UiSnapshot(
     MonitorStatus Status,
     string? StatusDetail,
     bool AnomalyActive,
+    PowerTelemetryEvent? PowerWarning,
     AnomalyEvent? LastAnomaly,
     double CommitUsedGiB,
     double CommitLimitGiB);
@@ -200,8 +201,11 @@ public sealed class MainForm : DpiScaledForm
         GpuSample? s = snap.Sample;
 
         // --- status row -----------------------------------------------------
+        bool prewarn = !snap.AnomalyActive && snap.PowerWarning is not null;
+
         _statusDot.DotColor = snap.AnomalyActive
             ? Theme.Red
+            : prewarn ? Theme.Amber
             : snap.Status switch
             {
                 MonitorStatus.Running => Theme.Green,
@@ -213,6 +217,7 @@ public sealed class MainForm : DpiScaledForm
 
         _statusText.Text = snap.AnomalyActive
             ? "Anomaly detected"
+            : prewarn ? $"Early warning since {snap.PowerWarning!.Start.ToLocalTime():HH:mm:ss} — power reading lost under load"
             : snap.Status switch
             {
                 MonitorStatus.Running => "Monitoring",
@@ -225,10 +230,13 @@ public sealed class MainForm : DpiScaledForm
             };
         _statusText.ForeColor = snap.AnomalyActive || snap.Status == MonitorStatus.Unavailable
             ? Theme.Red
-            : Theme.Muted;
+            : prewarn ? Theme.Amber : Theme.Muted;
 
         // The badge lives in the header grid (Anchor=Right): no manual placement.
-        _anomalyBadge.Visible = snap.AnomalyActive;
+        _anomalyBadge.Text = snap.AnomalyActive ? "FREQUENCY LIMIT DETECTED" : "EARLY WARNING";
+        _anomalyBadge.BackColor = snap.AnomalyActive ? Theme.Red : Theme.Amber;
+        _anomalyBadge.ForeColor = snap.AnomalyActive ? Color.White : Color.Black;
+        _anomalyBadge.Visible = snap.AnomalyActive || prewarn;
 
         // --- headline clock --------------------------------------------------
         // Clock and MHz unit share one AutoSize band; the unit is bottom-aligned

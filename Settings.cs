@@ -20,6 +20,12 @@ public sealed class AppSettings
     /// <summary>Start the app with Windows (registry HKCU Run key). Off by default.</summary>
     public bool StartWithWindows { get; set; }
 
+    /// <summary>Restart Windows automatically after a frequency anomaly. Off by default.</summary>
+    public bool AutoRestartOnAnomaly { get; set; }
+
+    /// <summary>Countdown between the anomaly and the automatic restart.</summary>
+    public double AutoRestartDelayMinutes { get; set; } = 5;
+
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
     public static string SettingsPath => Path.Combine(
@@ -68,5 +74,6 @@ public sealed class AppSettings
         ThresholdMhz = Math.Clamp(ThresholdMhz, 100, 3000);
         MinUtilizationPct = Math.Clamp(MinUtilizationPct, 0, 100);
         SustainedSeconds = Math.Clamp(SustainedSeconds, 1, 300);
+        AutoRestartDelayMinutes = Math.Clamp(AutoRestartDelayMinutes, 1, 60);
     }
 }

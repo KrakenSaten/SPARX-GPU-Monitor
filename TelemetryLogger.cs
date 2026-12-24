@@ -25,11 +25,12 @@ public sealed class TelemetryLogger : IDisposable
     private long _telemetryBytes;
     private bool _disposed;
 
-    public TelemetryLogger()
+    /// <param name="subdirectory">Log folder name under %LOCALAPPDATA%\SPARX-GPU-Monitor (default "logs").</param>
+    public TelemetryLogger(string subdirectory = "logs")
     {
         LogDirectory = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "SPARX-GPU-Monitor", "logs");
+            "SPARX-GPU-Monitor", subdirectory);
         Directory.CreateDirectory(LogDirectory);
     }
 

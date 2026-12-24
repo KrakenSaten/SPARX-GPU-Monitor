@@ -180,6 +180,84 @@ public static class SelfTest
             Assert(counters.Started == 1, "660 MHz below a 700 MHz threshold triggers");
         });
 
+        // --- power-telemetry early warning -------------------------------------------
+
+        Check("prewarn: loaded GPU with dead power reading triggers once after the window", () =>
+        {
+            var w = new PowerTelemetryWatch();
+            int started = 0, cleared = 0;
+            w.WarningStarted += _ => started++;
+            w.WarningCleared += _ => cleared++;
+
+            for (int i = 0; i < 20; i++) w.Feed(PowerSample(t0.AddSeconds(i), 2400, 96, 45));
+            Assert(started == 0, "healthy load never warns");
+            for (int i = 0; i < 9; i++) w.Feed(PowerSample(t0.AddSeconds(20 + i), 2440, 96, 0.15));
+            Assert(started == 0, "under 10 s of blind samples does not warn");
+            for (int i = 9; i < 30; i++) w.Feed(PowerSample(t0.AddSeconds(20 + i), 2440, 96, 0.15));
+            Assert(started == 1 && w.IsWarningActive, "sustained blind load warns exactly once");
+            Assert(w.CurrentEpisode!.Start == t0.AddSeconds(20), "episode starts at the first blind sample");
+            Assert(cleared == 0, "no clear while blind");
+        });
+
+        Check("prewarn: idle low power never triggers and never clears", () =>
+        {
+            var w = new PowerTelemetryWatch();
+            int started = 0, cleared = 0;
+            w.WarningStarted += _ => started++;
+            w.WarningCleared += _ => cleared++;
+
+            for (int i = 0; i < 60; i++) w.Feed(PowerSample(t0.AddSeconds(i), 560, 5, 0.9));
+            Assert(started == 0, "idle GPU at ~1 W is normal");
+
+            for (int i = 0; i < 15; i++) w.Feed(PowerSample(t0.AddSeconds(100 + i), 2440, 96, 0.15));
+            Assert(started == 1, "warning raised");
+            for (int i = 0; i < 60; i++) w.Feed(PowerSample(t0.AddSeconds(200 + i), 560, 5, 0.0));
+            Assert(w.IsWarningActive && cleared == 0, "warning latches through idle");
+            for (int i = 0; i < 30; i++) w.Feed(PowerSample(t0.AddSeconds(300 + i), 663, 96, 0.0));
+            Assert(w.IsWarningActive && cleared == 0, "the low-clock state does not clear it either");
+        });
+
+        Check("prewarn: a living power reading under load clears the warning", () =>
+        {
+            var w = new PowerTelemetryWatch();
+            int started = 0, cleared = 0;
+            w.WarningStarted += _ => started++;
+            w.WarningCleared += _ => cleared++;
+
+            for (int i = 0; i < 15; i++) w.Feed(PowerSample(t0.AddSeconds(i), 2440, 96, 0.15));
+            Assert(started == 1, "warning raised");
+            w.Feed(PowerSample(t0.AddSeconds(20), 2300, 96, 3.0));
+            Assert(w.IsWarningActive, "power between the thresholds does not clear");
+            w.Feed(PowerSample(t0.AddSeconds(21), 2300, 96, 48));
+            w.Feed(PowerSample(t0.AddSeconds(22), 2440, 96, 0.15));
+            Assert(w.IsWarningActive && cleared == 0, "one stray live reading does not clear");
+            for (int i = 0; i < 3; i++) w.Feed(PowerSample(t0.AddSeconds(23 + i), 2300, 96, 48));
+            Assert(!w.IsWarningActive && cleared == 1, "three live readings in a row under load clear");
+        });
+
+        Check("prewarn: interrupted streaks, missing power and low clocks do not trigger", () =>
+        {
+            var w = new PowerTelemetryWatch();
+            int started = 0;
+            w.WarningStarted += _ => started++;
+
+            for (int i = 0; i < 40; i++)
+                w.Feed(PowerSample(t0.AddSeconds(i), 2440, 96, i % 8 == 7 ? 45 : 0.15));
+            Assert(started == 0, "a live reading every 8 s keeps breaking the streak");
+
+            for (int i = 0; i < 40; i++)
+                w.Feed(new GpuSample { Timestamp = t0.AddSeconds(100 + i), ClockGpuMhz = 2440, UtilizationGpuPct = 96 });
+            Assert(started == 0, "missing power reading ([N/A]) never triggers");
+
+            for (int i = 0; i < 40; i++) w.Feed(PowerSample(t0.AddSeconds(200 + i), 663, 96, 0.0));
+            Assert(started == 0, "the frequency-limit state itself is left to the anomaly detector");
+
+            w.Feed(PowerSample(t0.AddSeconds(300), 2440, 96, 0.15));
+            w.Reset();
+            for (int i = 1; i < 9; i++) w.Feed(PowerSample(t0.AddSeconds(300 + i), 2440, 96, 0.15));
+            Assert(started == 0, "Reset drops a pending streak");
+        });
+
         // --- 24 h activity statistics ----------------------------------------------
 
         Check("activity: steady cadence attributes elapsed time to the earlier sample", () =>
@@ -357,6 +435,146 @@ public static class SelfTest
             }
         });
 
+        // --- automatic restart policy -------------------------------------------------
+
+        Check("restart: disabled policy never starts a countdown", () =>
+        {
+            var p = new AutoRestartPolicy { Enabled = false };
+            Assert(p.OnAnomalyStarted(t0) == AutoRestartDecision.Disabled, "decision Disabled");
+            Assert(!p.IsCountingDown && !p.IsDue(t0.AddHours(1)), "no countdown, never due");
+        });
+
+        Check("restart: anomaly starts one 5-minute countdown that is due exactly at the deadline", () =>
+        {
+            var p = new AutoRestartPolicy { Enabled = true };
+            Assert(p.OnAnomalyStarted(t0) == AutoRestartDecision.CountdownStarted, "countdown started");
+            Assert(p.Deadline == t0.AddMinutes(5), $"deadline t0+5 min (got {p.Deadline})");
+            Assert(!p.IsDue(t0.AddSeconds(299)), "not due at 4:59");
+            Assert(p.Remaining(t0.AddSeconds(240)) == TimeSpan.FromSeconds(60), "1:00 remaining at 4:00");
+            Assert(p.IsDue(t0.AddMinutes(5)), "due at 5:00");
+            Assert(p.Remaining(t0.AddMinutes(6)) == TimeSpan.Zero, "remaining never negative");
+        });
+
+        Check("restart: later anomalies neither extend nor restart a running countdown", () =>
+        {
+            var p = new AutoRestartPolicy { Enabled = true };
+            p.OnAnomalyStarted(t0);
+            Assert(p.OnAnomalyStarted(t0.AddMinutes(3)) == AutoRestartDecision.AlreadyCountingDown, "already counting");
+            Assert(p.Deadline == t0.AddMinutes(5), "deadline unchanged");
+        });
+
+        Check("restart: cancel stops the countdown and a new anomaly can start a fresh one", () =>
+        {
+            var p = new AutoRestartPolicy { Enabled = true };
+            p.OnAnomalyStarted(t0);
+            Assert(p.Cancel(), "cancel reports a running countdown");
+            Assert(!p.Cancel(), "second cancel is a no-op");
+            Assert(!p.IsDue(t0.AddMinutes(10)), "not due after cancel");
+            Assert(p.OnAnomalyStarted(t0.AddMinutes(10)) == AutoRestartDecision.CountdownStarted, "fresh countdown");
+            Assert(p.Deadline == t0.AddMinutes(15), "fresh deadline");
+        });
+
+        Check("restart: loop guard blocks a new countdown within 60 min of the last automatic restart", () =>
+        {
+            var p = new AutoRestartPolicy { Enabled = true, LastAutoRestart = t0 };
+            Assert(p.OnAnomalyStarted(t0.AddMinutes(3)) == AutoRestartDecision.SuppressedRecentRestart, "suppressed at +3 min");
+            Assert(p.OnAnomalyStarted(t0.AddMinutes(59)) == AutoRestartDecision.SuppressedRecentRestart, "suppressed at +59 min");
+            Assert(!p.IsCountingDown, "no countdown while suppressed");
+            Assert(p.OnAnomalyStarted(t0.AddMinutes(60)) == AutoRestartDecision.CountdownStarted, "allowed at +60 min");
+        });
+
+        Check("restart: marking the restart records the time and clears the countdown", () =>
+        {
+            var p = new AutoRestartPolicy { Enabled = true };
+            p.OnAnomalyStarted(t0);
+            p.MarkRestarting(t0.AddMinutes(5));
+            Assert(p.LastAutoRestart == t0.AddMinutes(5), "time recorded");
+            Assert(!p.IsCountingDown, "countdown cleared");
+            Assert(p.OnAnomalyStarted(t0.AddMinutes(6)) == AutoRestartDecision.SuppressedRecentRestart, "guard active right after");
+        });
+
+        Check("restart: a marker in the future (clock change) does not block forever", () =>
+        {
+            var p = new AutoRestartPolicy { Enabled = true, LastAutoRestart = t0.AddDays(1) };
+            Assert(p.OnAnomalyStarted(t0) == AutoRestartDecision.CountdownStarted, "future marker ignored");
+        });
+
+        Check("restart: replay of 2026-12-24 21:34 (6 s blip, then ~2400 MHz under load) cancels instead of restarting", () =>
+        {
+            var p = new AutoRestartPolicy { Enabled = true, Delay = TimeSpan.FromMinutes(2) };
+            DateTimeOffset a = t0;                                   // anomaly confirmed (21:34:43)
+            p.OnAnomalyStarted(a);
+            Assert(p.OnSample(a, 663, 95) == AutoRestartSampleResult.None, "low loaded sample: nothing");
+            AutoRestartSampleResult r = AutoRestartSampleResult.None;
+            int i = 1;
+            for (; i <= 40 && r == AutoRestartSampleResult.None; i++)
+                r = p.OnSample(a.AddSeconds(i), i == 8 ? 2398 : 2390, i == 8 ? 88 : 95);
+            Assert(r == AutoRestartSampleResult.RecoveredCancelled, "recovery detected");
+            Assert(i - 1 == 31, $"cancelled after 30 s of healthy load (sample {i - 1})");
+            Assert(!p.IsCountingDown && !p.ShouldRestartNow(a.AddMinutes(2), true), "no countdown, no restart");
+        });
+
+        Check("restart: deadline with the anomaly still active restarts (2026-12-24 18:23 case)", () =>
+        {
+            var p = new AutoRestartPolicy { Enabled = true, Delay = TimeSpan.FromMinutes(2) };
+            p.OnAnomalyStarted(t0);
+            for (int i = 0; i < 120; i += 1) p.OnSample(t0.AddSeconds(i), i % 40 < 30 ? 663 : 2400, 95); // healthy < 30 s each time
+            Assert(p.IsCountingDown, "never 30 s of healthy load: still counting");
+            Assert(p.ShouldRestartNow(t0.AddMinutes(2), anomalyActive: true), "restart at deadline");
+        });
+
+        Check("restart: idle samples are neutral and a loaded low clock resets the recovery streak", () =>
+        {
+            var p = new AutoRestartPolicy { Enabled = true };
+            p.OnAnomalyStarted(t0);
+            p.OnSample(t0.AddSeconds(1), 2400, 95);
+            p.OnSample(t0.AddSeconds(10), 663, 5);                 // idle 663: neutral
+            p.OnSample(t0.AddSeconds(20), null, 95);               // missing field: neutral
+            Assert(p.HealthyLoadedSpan == TimeSpan.FromSeconds(0), "span from first healthy sample only");
+            p.OnSample(t0.AddSeconds(25), 2400, 95);
+            Assert(p.HealthyLoadedSpan == TimeSpan.FromSeconds(24), "idle/missing samples did not break the streak");
+            p.OnSample(t0.AddSeconds(26), 663, 95);                // loaded + low: reset
+            Assert(p.HealthyLoadedSpan == TimeSpan.Zero, "streak reset");
+            Assert(p.OnSample(t0.AddSeconds(50), 2400, 95) == AutoRestartSampleResult.None, "new streak starts at 0");
+            Assert(p.IsCountingDown, "still counting");
+        });
+
+        Check("restart: deadline while idle is held, then resolved by load (recovery cancels, anomaly restarts)", () =>
+        {
+            var p = new AutoRestartPolicy { Enabled = true, Delay = TimeSpan.FromMinutes(2) };
+            p.OnAnomalyStarted(t0);
+            DateTimeOffset due = t0.AddMinutes(2);
+            Assert(p.IsHeld(due, anomalyActive: false) && !p.ShouldRestartNow(due, false), "held, not restarting");
+            Assert(p.ShouldRestartNow(due.AddMinutes(30), anomalyActive: true), "anomaly returns later: restart");
+
+            var q = new AutoRestartPolicy { Enabled = true, Delay = TimeSpan.FromMinutes(2) };
+            q.OnAnomalyStarted(t0);
+            AutoRestartSampleResult r = AutoRestartSampleResult.None;
+            for (int i = 0; i <= 30; i++) r = q.OnSample(due.AddMinutes(10).AddSeconds(i), 2400, 95);
+            Assert(r == AutoRestartSampleResult.RecoveredCancelled && !q.IsCountingDown, "healthy load later: cancelled");
+        });
+
+        Check("restart: samples without a countdown change nothing", () =>
+        {
+            var p = new AutoRestartPolicy { Enabled = true };
+            for (int i = 0; i <= 60; i++)
+                Assert(p.OnSample(t0.AddSeconds(i), 2400, 95) == AutoRestartSampleResult.None, "no result without countdown");
+            Assert(p.OnAnomalyStarted(t0.AddSeconds(61)) == AutoRestartDecision.CountdownStarted, "fresh countdown works");
+            Assert(p.HealthyLoadedSpan == TimeSpan.Zero, "no carried-over streak");
+        });
+
+        Check("restart: settings clamp the delay to 1-60 minutes and default to off / 5 min", () =>
+        {
+            var d = new AppSettings();
+            Assert(!d.AutoRestartOnAnomaly && d.AutoRestartDelayMinutes == 5, "defaults off, 5 min");
+            var s = new AppSettings { AutoRestartDelayMinutes = 0 };
+            s.Clamp();
+            Assert(s.AutoRestartDelayMinutes == 1, "lower clamp");
+            s.AutoRestartDelayMinutes = 500;
+            s.Clamp();
+            Assert(s.AutoRestartDelayMinutes == 60, "upper clamp");
+        });
+
         // --- output ---------------------------------------------------------------
 
         Report.AppendLine();
@@ -412,6 +630,16 @@ public static class SelfTest
         PowerDrawW = 20,
         MemoryUsedMib = 1000,
         MemoryTotalMib = 98304,
+        PerfState = "P0",
+    };
+
+    private static GpuSample PowerSample(DateTimeOffset ts, double clock, double util, double power) => new()
+    {
+        Timestamp = ts,
+        ClockGpuMhz = clock,
+        UtilizationGpuPct = util,
+        TemperatureC = 70,
+        PowerDrawW = power,
         PerfState = "P0",
     };
 

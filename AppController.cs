@@ -14,6 +14,7 @@ public sealed class AppController : IDisposable
     private readonly AppSettings _settings;
     private readonly NvSmiMonitor _monitor;
     private readonly AnomalyDetector _detector;
+    private readonly PowerTelemetryWatch _powerWatch = new();
     private readonly TelemetryLogger _logger;
     private readonly PowerBroadcastWindow _powerWindow;
 
@@ -25,19 +26,37 @@ public sealed class AppController : IDisposable
     private System.Windows.Forms.Timer? _uiTimer;
 
     private readonly List<AnomalyEvent> _recentAnomalies = new(); // UI thread only
-    private (int Clock, bool Anomaly, bool Paused, bool HasData)? _iconKey;
+    private (int Clock, bool Anomaly, bool Warning, bool Paused, bool HasData)? _iconKey;
     private MonitorStatus _lastLoggedStatus = MonitorStatus.Stopped;
     private bool _disposed;
+
+    // Automatic restart after an anomaly (UI thread only).
+    private readonly AutoRestartPolicy _restart = new();
+    private readonly bool _drill;
+    private ToolStripMenuItem? _cancelRestartItem;
+    private bool _finalWarningShown;
+    private bool _holdLogged;
+    private const string ShutdownComment = "SPARX GPU Monitor: automatic restart after a GPU frequency anomaly";
 
     public AppSettings Settings => _settings;
 
     /// <summary>Log directory, used by the panel's rolling 24 h activity computation.</summary>
     internal string LogDirectory => _logger.LogDirectory;
 
-    public AppController()
+    /// <summary>Persisted time of the last automatic restart (restart-loop guard).</summary>
+    private string RestartMarkerPath => Path.Combine(_logger.LogDirectory, "auto-restart-last.txt");
+
+    /// <param name="drill">
+    /// Restart drill (--restart-drill): every sample counts as an anomaly, the countdown is 20 s and the
+    /// restart is only logged, never executed. Settings are not loaded from or saved to disk.
+    /// </param>
+    public AppController(bool drill = false)
     {
-        _settings = AppSettings.Load();
-        _logger = new TelemetryLogger();
+        _drill = drill;
+        _settings = drill
+            ? new AppSettings { ThresholdMhz = 3000, MinUtilizationPct = 0, SustainedSeconds = 1, AutoRestartOnAnomaly = true }
+            : AppSettings.Load();
+        _logger = new TelemetryLogger(drill ? "drill-logs" : "logs"); // the drill never touches real logs or statistics
         _detector = new AnomalyDetector
         {
             ThresholdMhz = _settings.ThresholdMhz,
@@ -46,6 +65,19 @@ public sealed class AppController : IDisposable
         };
         _monitor = new NvSmiMonitor();
         _powerWindow = new PowerBroadcastWindow();
+
+        _restart.Enabled = _settings.AutoRestartOnAnomaly;
+        _restart.Delay = drill ? TimeSpan.FromSeconds(20) : TimeSpan.FromMinutes(_settings.AutoRestartDelayMinutes);
+        _restart.ThresholdMhz = _settings.ThresholdMhz;
+        _restart.MinUtilizationPct = _settings.MinUtilizationPct;
+        if (!drill) _restart.LastAutoRestart = ReadRestartMarker();
+    }
+
+    private void Log(string message) => _logger.AppLog(_drill ? $"[DRILL] {message}" : message);
+
+    private void SaveSettings()
+    {
+        if (!_drill) _settings.Save();
     }
 
     public void Run()
@@ -68,6 +100,8 @@ public sealed class AppController : IDisposable
         _monitor.StatusChanged += OnStatusChanged;
         _detector.AnomalyStarted += OnAnomalyStarted;
         _detector.AnomalyRecovered += OnAnomalyRecovered;
+        _powerWatch.WarningStarted += OnPowerWarningStarted;
+        _powerWatch.WarningCleared += OnPowerWarningCleared;
         _powerWindow.SystemResumed += OnSystemResumed;
 
         BuildTray();
@@ -79,13 +113,20 @@ public sealed class AppController : IDisposable
         _panel.AlwaysOnTopChanged += value =>
         {
             _settings.AlwaysOnTop = value;
-            _settings.Save();
+            SaveSettings();
             _panel.TopMost = value;
         };
 
         _uiTimer = new System.Windows.Forms.Timer { Interval = 500 };
-        _uiTimer.Tick += (_, _) => RefreshUi();
+        _uiTimer.Tick += (_, _) =>
+        {
+            TickAutoRestart();
+            RefreshUi();
+        };
         _uiTimer.Start();
+
+        Log($"automatic restart after anomaly: {(_restart.Enabled ? $"ON, {_restart.Delay.TotalMinutes:0.##} min" : "off")}" +
+            (_restart.LastAutoRestart is DateTimeOffset last ? $"; last automatic restart {last:yyyy-MM-dd HH:mm:ss}" : string.Empty));
 
         Application.ApplicationExit += (_, _) => Dispose();
         Application.Run(); // message loop; the tray icon keeps the app alive
@@ -102,7 +143,13 @@ public sealed class AppController : IDisposable
         _pauseItem = new ToolStripMenuItem("Pause Monitoring");
         var logsItem = new ToolStripMenuItem("Open Logs");
         var exitItem = new ToolStripMenuItem("Exit");
+        _cancelRestartItem = new ToolStripMenuItem("Cancel automatic restart")
+        {
+            Visible = false,
+            Font = new Font(SystemFonts.MenuFont ?? Control.DefaultFont, FontStyle.Bold),
+        };
 
+        _cancelRestartItem.Click += (_, _) => CancelAutoRestart("cancelled from the tray menu");
         settingsItem.Click += (_, _) => ShowSettings();
         showItem.Click += (_, _) => ShowPanel();
         _pauseItem.Click += (_, _) => TogglePause();
@@ -111,7 +158,7 @@ public sealed class AppController : IDisposable
 
         _menu.Items.AddRange(new ToolStripItem[]
         {
-            settingsItem, showItem, _pauseItem, logsItem, new ToolStripSeparator(), exitItem,
+            _cancelRestartItem, settingsItem, showItem, _pauseItem, logsItem, new ToolStripSeparator(), exitItem,
         });
 
         _tray = new NotifyIcon
@@ -143,11 +190,12 @@ public sealed class AppController : IDisposable
         var key = (
             Clock: s?.ClockGpuMhz is double m ? (int)Math.Round(m) : -1,
             Anomaly: _detector.IsAnomalyActive,
+            Warning: _powerWatch.IsWarningActive,
             Paused: _monitor.IsPaused,
             HasData: s is not null);
         if (_iconKey == key) return;
         _iconKey = key;
-        _tray.Icon = TrayIconFactory.Create(s?.ClockGpuMhz, key.Anomaly, key.Paused, key.HasData);
+        _tray.Icon = TrayIconFactory.Create(s?.ClockGpuMhz, key.Anomaly, key.Paused, key.HasData, key.Warning);
     }
 
     private void UpdateTrayTooltip()
@@ -162,8 +210,14 @@ public sealed class AppController : IDisposable
             tip += $"\nTemperature: {(s.TemperatureC is double t ? $"{t:0.#} °C" : "n/a")}";
         }
 
+        if (_restart.IsHeld(DateTimeOffset.Now, _detector.IsAnomalyActive))
+            tip += "\nRESTART PENDING: waiting for GPU load to verify";
+        else if (_restart.Remaining(DateTimeOffset.Now) is TimeSpan left)
+            tip += $"\nAUTOMATIC RESTART in {FormatRemaining(left)}";
+
         if (_monitor.IsPaused) tip += "\n(monitoring paused)";
         else if (_detector.IsAnomalyActive) tip += "\npossible frequency limitation (see monitor)";
+        else if (_powerWatch.IsWarningActive) tip += "\nearly warning: power reading lost under load";
 
         _tray.Text = Truncate(tip, 127);
     }
@@ -173,8 +227,10 @@ public sealed class AppController : IDisposable
     private void OnSample(GpuSample sample)
     {
         bool qualifies = _detector.Feed(sample);
-        _logger.WriteTelemetry(sample, _detector.IsAnomalyActive ? "ANOMALY" : "OK");
+        bool powerWarning = _powerWatch.Feed(sample);
+        _logger.WriteTelemetry(sample, _detector.IsAnomalyActive ? "ANOMALY" : powerWarning ? "PREWARN" : "OK");
 
+        SafeUiInvoke(() => FeedAutoRestart(sample));
         SafeUiInvoke(() => _panel?.AppendChartPoint(sample.Timestamp, sample.ClockGpuMhz, qualifies));
         SafeUiInvoke(UpdateTrayIcon);
         SafeUiInvoke(UpdateTrayTooltip);
@@ -212,8 +268,186 @@ public sealed class AppController : IDisposable
                 ToolTipIcon.Warning);
             UpdateTrayIcon();
             UpdateTrayTooltip();
+            HandleAutoRestartOnAnomaly();
         });
     }
+
+    // --- automatic restart -------------------------------------------------------
+
+    private void HandleAutoRestartOnAnomaly()
+    {
+        DateTimeOffset now = DateTimeOffset.Now;
+        switch (_restart.OnAnomalyStarted(now))
+        {
+            case AutoRestartDecision.CountdownStarted:
+                _finalWarningShown = false;
+                _holdLogged = false;
+                Log($"AUTO-RESTART countdown started: Windows restarts at {_restart.Deadline:yyyy-MM-dd HH:mm:ss} " +
+                    $"(in {FormatRemaining(_restart.Delay)}) unless cancelled from the tray menu");
+                _tray?.ShowBalloonTip(
+                    15000,
+                    "SPARX GPU Monitor — automatic restart",
+                    $"Windows will restart at {_restart.Deadline!.Value.ToLocalTime():HH:mm:ss} " +
+                    $"(in {FormatRemaining(_restart.Delay)}) if the GPU is still limited then; it is cancelled if the GPU " +
+                    $"runs normally under load for {_restart.RecoveryWindow.TotalSeconds:0} s. Open apps are closed without saving. " +
+                    "To cancel: right-click the tray icon → Cancel automatic restart.",
+                    ToolTipIcon.Warning);
+                UpdateRestartMenu();
+                break;
+            case AutoRestartDecision.SuppressedRecentRestart:
+                Log($"AUTO-RESTART suppressed: the last automatic restart was at {_restart.LastAutoRestart:yyyy-MM-dd HH:mm:ss} " +
+                    $"(less than {_restart.MinInterval.TotalMinutes:0} min ago). Restart-loop guard; no restart.");
+                _tray?.ShowBalloonTip(
+                    15000,
+                    "SPARX GPU Monitor — no automatic restart",
+                    $"The anomaly returned within {_restart.MinInterval.TotalMinutes:0} minutes of the last automatic restart, " +
+                    "so the monitor will not restart Windows again. A restart does not seem to help; check the GPU.",
+                    ToolTipIcon.Warning);
+                break;
+        }
+    }
+
+    private void TickAutoRestart()
+    {
+        if (!_restart.IsCountingDown) return;
+        DateTimeOffset now = DateTimeOffset.Now;
+        TimeSpan left = _restart.Remaining(now) ?? TimeSpan.Zero;
+
+        if (!_finalWarningShown && left <= TimeSpan.FromSeconds(60) && _restart.Delay > TimeSpan.FromSeconds(60))
+        {
+            _finalWarningShown = true;
+            _tray?.ShowBalloonTip(
+                15000,
+                "SPARX GPU Monitor — restarting in 1 minute",
+                "If the GPU is still limited, Windows restarts in one minute. Save your work now, or cancel from the tray menu.",
+                ToolTipIcon.Warning);
+        }
+
+        if (_restart.ShouldRestartNow(now, _detector.IsAnomalyActive))
+        {
+            IssueRestart(now);
+            return;
+        }
+
+        if (!_holdLogged && _restart.IsHeld(now, _detector.IsAnomalyActive))
+        {
+            _holdLogged = true;
+            Log("AUTO-RESTART held: countdown ended but the anomaly is not active. Restarting only if it returns; " +
+                $"cancelling once the GPU runs normally under load for {_restart.RecoveryWindow.TotalSeconds:0} s");
+        }
+
+        UpdateRestartMenu();
+        UpdateTrayTooltip();
+    }
+
+    /// <summary>Recovery check: a GPU that runs normally under load cancels the pending restart.</summary>
+    private void FeedAutoRestart(GpuSample sample)
+    {
+        if (_restart.OnSample(sample.Timestamp, sample.ClockGpuMhz, sample.UtilizationGpuPct)
+            != AutoRestartSampleResult.RecoveredCancelled) return;
+
+        Log($"AUTO-RESTART cancelled: GPU back to normal (clock above {_restart.ThresholdMhz:0} MHz at " +
+            $"≥ {_restart.MinUtilizationPct:0}% load for {_restart.RecoveryWindow.TotalSeconds:0} s; now {sample.ClockGpuMhz:0} MHz)");
+        _tray?.ShowBalloonTip(
+            8000,
+            "SPARX GPU Monitor — restart cancelled",
+            $"The GPU is running normally again under load ({sample.ClockGpuMhz:0} MHz). No restart needed.",
+            ToolTipIcon.Info);
+        UpdateRestartMenu();
+        UpdateTrayTooltip();
+    }
+
+    private void CancelAutoRestart(string reason)
+    {
+        if (!_restart.Cancel()) return;
+        Log($"AUTO-RESTART cancelled: {reason}");
+        _tray?.ShowBalloonTip(5000, "SPARX GPU Monitor", "Automatic restart cancelled.", ToolTipIcon.Info);
+        UpdateRestartMenu();
+        UpdateTrayTooltip();
+    }
+
+    private void UpdateRestartMenu()
+    {
+        if (_cancelRestartItem is null) return;
+        TimeSpan? left = _restart.Remaining(DateTimeOffset.Now);
+        _cancelRestartItem.Visible = left is not null;
+        if (left is TimeSpan l)
+            _cancelRestartItem.Text = _restart.IsHeld(DateTimeOffset.Now, _detector.IsAnomalyActive)
+                ? "Cancel pending restart (waiting for GPU load)"
+                : $"Cancel automatic restart ({FormatRemaining(l)})";
+    }
+
+    private void IssueRestart(DateTimeOffset now)
+    {
+        _restart.MarkRestarting(now);
+        UpdateRestartMenu();
+        string args = $"/r /f /t 0 /c \"{ShutdownComment}\"";
+
+        if (_drill)
+        {
+            Log($"AUTO-RESTART due: would run shutdown.exe {args} (drill: not executed, marker not written). Exiting drill.");
+            var exitTimer = new System.Windows.Forms.Timer { Interval = 3000 };
+            exitTimer.Tick += (_, _) => { exitTimer.Stop(); Application.Exit(); };
+            exitTimer.Start();
+            return;
+        }
+
+        // The restart-loop guard must be persisted first; without it, refuse to restart.
+        try
+        {
+            File.WriteAllText(RestartMarkerPath, now.ToString("o"));
+        }
+        catch (Exception ex)
+        {
+            Log($"AUTO-RESTART aborted: could not record the restart time ({ex.Message}); restart-loop guard unavailable");
+            _tray?.ShowBalloonTip(15000, "SPARX GPU Monitor — restart not performed",
+                "The automatic restart was aborted because its safety record could not be written. See app.log.",
+                ToolTipIcon.Error);
+            return;
+        }
+
+        Log($"AUTO-RESTART: restarting Windows now (shutdown.exe {args})");
+        try
+        {
+            using var p = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "shutdown.exe"), args)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            });
+            if (p is not null && p.WaitForExit(15000) && p.ExitCode != 0)
+            {
+                Log($"AUTO-RESTART failed: shutdown.exe exit code {p.ExitCode}");
+                _tray?.ShowBalloonTip(15000, "SPARX GPU Monitor — restart failed",
+                    $"Windows refused the restart (shutdown.exe exit code {p.ExitCode}). Restart manually.", ToolTipIcon.Error);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log($"AUTO-RESTART failed: {ex.Message}");
+            _tray?.ShowBalloonTip(15000, "SPARX GPU Monitor — restart failed",
+                "Could not start shutdown.exe. Restart manually. See app.log.", ToolTipIcon.Error);
+        }
+    }
+
+    private DateTimeOffset? ReadRestartMarker()
+    {
+        try
+        {
+            if (File.Exists(RestartMarkerPath) &&
+                DateTimeOffset.TryParse(File.ReadAllText(RestartMarkerPath).Trim(), null,
+                    System.Globalization.DateTimeStyles.RoundtripKind, out DateTimeOffset t))
+                return t;
+        }
+        catch
+        {
+            // unreadable marker: treat as "never"
+        }
+
+        return null;
+    }
+
+    private static string FormatRemaining(TimeSpan t) =>
+        $"{(int)t.TotalMinutes}:{t.Seconds:00}";
 
     private void OnAnomalyRecovered(AnomalyEvent anomaly)
     {
@@ -225,6 +459,39 @@ public sealed class AppController : IDisposable
         {
             _recentAnomalies.Add(anomaly);
             UpdateTrayIcon();
+        });
+    }
+
+    private void OnPowerWarningStarted(PowerTelemetryEvent warning)
+    {
+        _logger.AppLog($"EARLY WARNING started {warning.Start:yyyy-MM-dd HH:mm:ss} " +
+                       $"(power < {_powerWatch.DeadPowerW:0.#} W while util ≥ {_powerWatch.MinUtilizationPct:0}% and " +
+                       $"clock ≥ {_powerWatch.MinClockMhz:0} MHz, sustained {_powerWatch.SustainedSeconds:0} s; " +
+                       $"clock {warning.ClockMhzAtStart:0} MHz, temp {warning.TemperatureCAtStart:0.#} °C)");
+
+        SafeUiInvoke(() =>
+        {
+            _tray?.ShowBalloonTip(
+                15000,
+                "SPARX GPU Monitor — early warning",
+                $"Reported GPU power fell below {_powerWatch.DeadPowerW:0.#} W while the GPU is still fully loaded " +
+                $"(since {warning.Start.ToLocalTime():HH:mm:ss}). On this machine a frequency limit has usually " +
+                "followed within minutes to hours. Finish the current job, let the GPU idle, then shut down fully " +
+                "and start again. This is an observation, not a diagnosis.",
+                ToolTipIcon.Warning);
+            UpdateTrayIcon();
+            UpdateTrayTooltip();
+        });
+    }
+
+    private void OnPowerWarningCleared(PowerTelemetryEvent warning)
+    {
+        _logger.AppLog($"EARLY WARNING cleared {warning.End:yyyy-MM-dd HH:mm:ss} " +
+                       $"(power reading alive again under load after {warning.DurationSeconds:0} s)");
+        SafeUiInvoke(() =>
+        {
+            UpdateTrayIcon();
+            UpdateTrayTooltip();
         });
     }
 
@@ -256,6 +523,10 @@ public sealed class AppController : IDisposable
             }
 
             _detector.Reset();
+            CancelAutoRestart("monitoring paused");
+            if (_powerWatch.IsWarningActive)
+                _logger.AppLog("EARLY WARNING state dropped by pause");
+            _powerWatch.Reset();
             _monitor.Pause();
             _logger.AppLog("monitoring paused");
         }
@@ -297,11 +568,19 @@ public sealed class AppController : IDisposable
         _settings.SustainedSeconds = newSettings.SustainedSeconds;
         _settings.AlwaysOnTop = newSettings.AlwaysOnTop;
         _settings.StartWithWindows = newSettings.StartWithWindows;
-        _settings.Save();
+        _settings.AutoRestartOnAnomaly = newSettings.AutoRestartOnAnomaly;
+        _settings.AutoRestartDelayMinutes = newSettings.AutoRestartDelayMinutes;
+        SaveSettings();
 
         _detector.ThresholdMhz = _settings.ThresholdMhz;
         _detector.MinUtilizationPct = _settings.MinUtilizationPct;
         _detector.SustainedSeconds = _settings.SustainedSeconds;
+
+        _restart.Enabled = _settings.AutoRestartOnAnomaly;
+        _restart.ThresholdMhz = _settings.ThresholdMhz;
+        _restart.MinUtilizationPct = _settings.MinUtilizationPct;
+        if (!_drill) _restart.Delay = TimeSpan.FromMinutes(_settings.AutoRestartDelayMinutes); // a running countdown keeps its deadline
+        if (!_restart.Enabled) CancelAutoRestart("turned off in Settings");
 
         if (_panel is not null)
         {
@@ -310,7 +589,7 @@ public sealed class AppController : IDisposable
             _panel.SetAlwaysOnTopChecked(_settings.AlwaysOnTop);
         }
 
-        if (startupChanged)
+        if (startupChanged && !_drill)
         {
             bool ok = StartupManager.SetEnabled(_settings.StartWithWindows);
             _logger.AppLog($"start-with-Windows {(_settings.StartWithWindows ? "enabled" : "disabled")} " +
@@ -318,7 +597,8 @@ public sealed class AppController : IDisposable
         }
 
         _logger.AppLog($"settings updated (threshold {_settings.ThresholdMhz:0} MHz, " +
-                       $"util ≥ {_settings.MinUtilizationPct:0}%, sustained {_settings.SustainedSeconds:0} s)");
+                       $"util ≥ {_settings.MinUtilizationPct:0}%, sustained {_settings.SustainedSeconds:0} s, " +
+                       $"automatic restart {(_settings.AutoRestartOnAnomaly ? $"on after {_settings.AutoRestartDelayMinutes:0.#} min" : "off")})");
     }
 
     private void OpenLogs()
@@ -361,6 +641,7 @@ public sealed class AppController : IDisposable
             _monitor.Status,
             _monitor.StatusDetail,
             _detector.IsAnomalyActive,
+            _powerWatch.CurrentEpisode,
             last,
             commitUsed,
             commitLimit));
@@ -391,6 +672,8 @@ public sealed class AppController : IDisposable
         SustainedSeconds = s.SustainedSeconds,
         AlwaysOnTop = s.AlwaysOnTop,
         StartWithWindows = s.StartWithWindows,
+        AutoRestartOnAnomaly = s.AutoRestartOnAnomaly,
+        AutoRestartDelayMinutes = s.AutoRestartDelayMinutes,
     };
 
     // --- shutdown -------------------------------------------------------------------
