@@ -5,6 +5,15 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **GPU temperature chart** (60 seconds, fixed 40–100 °C scale) directly above the
+  clock chart, on the same time axis.
+- **CPU temperature** next to the CPU load, read from the Windows thermal zone
+  `THRM`. Not shown on machines without that zone.
+
 ## [0.5.0] - 2026-12-25
 
 ### Added

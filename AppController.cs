@@ -240,7 +240,7 @@ public sealed class AppController : IDisposable
         _logger.WriteTelemetry(sample, _detector.IsAnomalyActive ? "ANOMALY" : powerWarning ? "PREWARN" : "OK");
 
         SafeUiInvoke(() => FeedAutoRestart(sample));
-        SafeUiInvoke(() => _panel?.AppendChartPoint(sample.Timestamp, sample.ClockGpuMhz, qualifies));
+        SafeUiInvoke(() => _panel?.AppendChartPoint(sample.Timestamp, sample.ClockGpuMhz, sample.TemperatureC, qualifies));
         SafeUiInvoke(UpdateTrayIcon);
         SafeUiInvoke(UpdateTrayTooltip);
     }

@@ -24,8 +24,8 @@ everything stays on the local machine.
 - **Left-click** opens the compact monitoring panel; **right-click** opens the menu:
   Settings…, Show Monitor, Pause Monitoring, Open Logs, Exit.
 - **Compact dark monitoring panel** with the current GPU clock (prominently), GPU load,
-  temperature and power, a 60-second clock chart (threshold line + anomaly segments in
-  red), **CPU and RAM with 60-second charts**, GPU memory, P-state, Windows commit,
+  temperature and power, a 60-second GPU temperature chart, a 60-second clock chart (threshold line + anomaly segments in
+  red), **CPU (with temperature) and RAM with 60-second charts**, GPU memory, P-state, Windows commit,
   **system uptime** and a **24-hour GPU activity** section (see below). The **Restarts**
   button lists the last 10 automatic restarts. The last anomaly is in the tooltip of the
   status text. Optional always-on-top mode.
@@ -272,8 +272,8 @@ NvSmiLineParser.cs         CSV parsing incl. [N/A] handling
 AnomalyDetector.cs         pure detection logic (unit-testable)
 AutoRestartPolicy.cs       countdown + restart-loop guard for the optional auto restart (pure logic)
 TelemetryLogger.cs         rotating CSV telemetry + anomaly/app logs
-MiniChart.cs               60 s CPU / RAM charts (GDI+)
-SystemMetrics.cs           CPU load and clock (PDH), physical memory, uptime format
+MiniChart.cs               60 s CPU / RAM / GPU temperature charts (GDI+)
+SystemMetrics.cs           CPU load, clock and temperature (PDH), physical memory, uptime format
 RestartHistory.cs          last automatic restarts, read from the app logs
 MemoryInfo.cs              commit charge and physical memory (GlobalMemoryStatusEx)
 StartupManager.cs          HKCU Run key (start with Windows)
@@ -291,6 +291,9 @@ build.ps1                  one-command ARM64 Release publish
 - **Single GPU**: the first device reported by `nvidia-smi` is monitored.
 - Some drivers/GPUs report `clocks.mem` and `power.limit` as `[N/A]`; they are displayed
   and logged as unavailable.
+- The CPU temperature comes from the ACPI thermal zone `THRM`, which Windows does not label
+  as CPU. On the RTX Spark N1X it also follows the GPU temperature. Machines without the zone
+  show no CPU temperature.
 - The anomaly notification is an **observation, not a diagnosis**; it does not identify
   a hardware cause.
 - Hard-killing the app (instead of using Exit) can briefly orphan the nvidia-smi loop
