@@ -17,6 +17,8 @@ public sealed class AppController : IDisposable
     private readonly PowerTelemetryWatch _powerWatch = new();
     private readonly TelemetryLogger _logger;
     private readonly PowerBroadcastWindow _powerWindow;
+    private readonly SystemMetrics _systemMetrics = new(); // UI thread only
+    private bool _systemTick;
 
     private NotifyIcon? _tray;
     private MainForm? _panel;
@@ -45,6 +47,10 @@ public sealed class AppController : IDisposable
 
     /// <summary>Persisted time of the last automatic restart (restart-loop guard).</summary>
     private string RestartMarkerPath => Path.Combine(_logger.LogDirectory, "auto-restart-last.txt");
+
+    /// <summary>The last automatic restarts, newest first (read from the logs on demand).</summary>
+    internal IReadOnlyList<DateTimeOffset> RecentAutoRestarts() =>
+        RestartHistory.Load(_logger.LogDirectory, _drill ? null : ReadRestartMarker());
 
     /// <param name="drill">
     /// Restart drill (--restart-drill): every sample counts as an anomaly, the countdown is 20 s and the
@@ -121,6 +127,9 @@ public sealed class AppController : IDisposable
         _uiTimer.Tick += (_, _) =>
         {
             TickAutoRestart();
+            // Every other tick (1 Hz), also while hidden: the charts are filled when the panel opens.
+            _systemTick = !_systemTick;
+            if (_systemTick) _panel.AppendSystemSample(_systemMetrics.Read());
             RefreshUi();
         };
         _uiTimer.Start();
@@ -689,6 +698,7 @@ public sealed class AppController : IDisposable
         TrayIconFactory.DestroyCurrent();
         try { _powerWindow.DisposeWindow(); } catch { }
         _panel?.Dispose();
+        _systemMetrics.Dispose();
         _logger.AppLog("shutdown complete");
         _logger.Dispose();
     }

@@ -23,13 +23,12 @@ everything stays on the local machine.
   grey = no telemetry. The tooltip shows the exact MHz value.
 - **Left-click** opens the compact monitoring panel; **right-click** opens the menu:
   Settings…, Show Monitor, Pause Monitoring, Open Logs, Exit.
-- **Compact dark monitoring panel** with the current GPU clock in MHz (prominently), a
-  60-second clock history chart (threshold line + anomaly segments in red), GPU
-  utilization, temperature, power draw, GPU memory usage, Windows committed memory /
-  commit limit, GPU performance state (P-state), monitoring status, the last recorded
-  anomaly and a **24-hour GPU activity** section (time above 1000/2000 MHz, time at
-  ≥ 80 % utilization, monitoring coverage and an activity timeline — see below).
-  Optional always-on-top mode.
+- **Compact dark monitoring panel** with the current GPU clock (prominently), GPU load,
+  temperature and power, a 60-second clock chart (threshold line + anomaly segments in
+  red), **CPU and RAM with 60-second charts**, GPU memory, P-state, Windows commit,
+  **system uptime** and a **24-hour GPU activity** section (see below). The **Restarts**
+  button lists the last 10 automatic restarts. The last anomaly is in the tooltip of the
+  status text. Optional always-on-top mode.
 - **Frequency anomaly detection** with configurable thresholds (see below).
 - **Local CSV telemetry** with rotation and a hard disk cap; one-click access to the
   log directory.
@@ -104,7 +103,7 @@ samples:
 - **The warning latches.** It clears only when a loaded sample shows the power reading
   alive again (≥ 5 W, three samples in a row) or when monitoring is paused.
 - A missing power reading (`[N/A]`) never triggers.
-- Shown as an amber tray icon, an amber `EARLY WARNING` badge and status line, one
+- Shown as an amber tray icon, an amber `POWER READING LOST` badge in the panel, one
   Windows notification, an `EARLY WARNING` line in `app.log`, and the status value
   `PREWARN` in the telemetry CSV.
 - Like the anomaly alert, this is an observation of reported telemetry, not a diagnosis.
@@ -140,7 +139,7 @@ elevated clocks and under heavy load:
 | Clock > 1000 MHz | strictly above 1000 MHz |
 | Clock > 2000 MHz | strictly above 2000 MHz |
 | GPU load ≥ 80 % | utilization at or above 80 % |
-| Monitoring coverage | any interval with telemetry |
+| Monitored | any interval with telemetry |
 
 Each value is shown as accumulated `Xh Ym` plus the percentage of the 24 h
 window. The measurements are independent and may overlap. Below the rows, a
@@ -258,7 +257,7 @@ Results are printed and written to `%TEMP%\sparx-selftest-result.txt`
 ## Project layout
 
 ```
-SPARX-GPU-Monitor.csproj   net10.0-windows, ARM64, WinForms, v0.2.0
+SPARX-GPU-Monitor.csproj   net10.0-windows, ARM64, WinForms
 Program.cs                 entry point, single-instance mutex, --selftest dispatch
 AppController.cs           tray, menu, notifications, wiring, shutdown
 MainForm.cs                compact dark monitoring panel
@@ -273,7 +272,10 @@ NvSmiLineParser.cs         CSV parsing incl. [N/A] handling
 AnomalyDetector.cs         pure detection logic (unit-testable)
 AutoRestartPolicy.cs       countdown + restart-loop guard for the optional auto restart (pure logic)
 TelemetryLogger.cs         rotating CSV telemetry + anomaly/app logs
-MemoryInfo.cs              Windows commit charge (GlobalMemoryStatusEx)
+MiniChart.cs               60 s CPU / RAM charts (GDI+)
+SystemMetrics.cs           CPU load and clock (PDH), physical memory, uptime format
+RestartHistory.cs          last automatic restarts, read from the app logs
+MemoryInfo.cs              commit charge and physical memory (GlobalMemoryStatusEx)
 StartupManager.cs          HKCU Run key (start with Windows)
 TrayIconFactory.cs         dynamic GHz tray icon
 PowerBroadcastWindow.cs    hidden window: sleep/resume + UI marshalling

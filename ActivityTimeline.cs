@@ -43,9 +43,10 @@ public sealed class ActivityTimeline : Control
         int segmentCount = summary.Segments.Count;
         if (segmentCount == 0 || Width < 20 || Height < 14) return;
 
-        // Proportional layout so the control scales correctly at any DPI:
-        // the label band grows with the height, the two strips split the rest.
-        int labelBand = Math.Max(12, (int)(Height * 0.38f));
+        // The label band follows the font, so the labels are never cut off at
+        // any DPI; the two strips split the rest.
+        using Font smallFont = new("Segoe UI", 7f);
+        int labelBand = (int)Math.Ceiling(smallFont.GetHeight(g));
         int gap = 2;
         int stripsHeight = Height - labelBand;
         int stripHeight = Math.Max(3, (stripsHeight - gap) / 2);
@@ -53,7 +54,6 @@ public sealed class ActivityTimeline : Control
         DrawStrip(g, summary.Segments, 0, stripHeight, segmentCount, clockStrip: true);
         DrawStrip(g, summary.Segments, stripHeight + gap, stripHeight, segmentCount, clockStrip: false);
 
-        using Font smallFont = new("Segoe UI", 7f);
         using Brush labelBrush = new SolidBrush(Theme.Muted);
         int labelY = Height - labelBand;
         SizeF nowSize = g.MeasureString("now", smallFont);

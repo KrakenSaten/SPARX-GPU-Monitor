@@ -18,34 +18,36 @@ public sealed record UiSnapshot(
 /// <summary>
 /// The compact monitoring panel. Dark, tray-hosted, no taskbar entry.
 ///
-/// Layout policy: every row is content-driven (AutoSize TableLayoutPanel rows,
-/// AutoSize labels and AutoSize buttons) with a single Percent spacer row above
-/// the footer, so nothing can clip at any Windows display scaling level. The
-/// clock and its MHz unit share one band, so they can never overlap the chart.
+/// Layout policy: rows are content-driven (AutoSize) except the charts, whose
+/// design heights are scaled in OnScaled. The window height follows the content,
+/// so nothing can clip and no space is wasted at any Windows display scaling.
 /// </summary>
 public sealed class MainForm : DpiScaledForm
 {
     private readonly AppController _controller;
 
+    private TableLayoutPanel _root = null!;
     private DotPanel _statusDot = null!;
     private Label _statusText = null!;
     private Label _anomalyBadge = null!;
+    private Label _uptime = null!;
     private Label _clockValue = null!;
-    private Label _unitLabel = null!;
     private HistoryChart _chart = null!;
-    private Label _gpuName = null!;
-    private Label _anomalySummary = null!;
+    private MiniChart _cpuChart = null!;
+    private MiniChart _memoryChart = null!;
     private CheckBox _alwaysOnTop = null!;
     private Button _pauseButton = null!;
+    private ContextMenuStrip? _restartMenu;
+    private readonly ToolTip _toolTip = new();
 
     private readonly Dictionary<string, Label> _statValues = new();
-    private readonly List<(Label Time, Label Percent)> _activityRows = new();
+    private readonly List<Label> _activityValues = new();
+    private Label _activityCoverage = null!;
     private ActivityTimeline _activityTimeline = null!;
     private System.Windows.Forms.Timer _activityTimer = null!;
-    private RowStyle _activityTimelineRow = null!;
     private int _activityGeneration;
     private bool _suppressTopMostEvent;
-    private RowStyle _chartRow = null!;
+    private readonly List<(RowStyle Row, float DesignHeight)> _fixedRows = new();
     private bool _recentered;
 
     public event Action? PauseRequested;
@@ -70,7 +72,7 @@ public sealed class MainForm : DpiScaledForm
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = Theme.Back;
         ForeColor = Theme.Text;
-        ClientSize = new Size(400, 680);
+        ClientSize = new Size(400, 400); // height follows the content
         TopMost = _controller.Settings.AlwaysOnTop;
 
         BuildUi();
@@ -92,9 +94,6 @@ public sealed class MainForm : DpiScaledForm
                 _activityTimer.Stop();
             }
         };
-
-        Load += (_, _) => UpdateWrapWidths();
-        SizeChanged += (_, _) => UpdateWrapWidths();
 
         // Closing the panel hides it; the app keeps running in the tray.
         FormClosing += (_, e) =>
@@ -120,6 +119,14 @@ public sealed class MainForm : DpiScaledForm
     public void AppendChartPoint(DateTimeOffset timestamp, double? clockMhz, bool anomaly)
     {
         if (clockMhz is double mhz) _chart.AddPoint(timestamp, mhz, anomaly);
+    }
+
+    public void AppendSystemSample(SystemSample s)
+    {
+        _cpuChart.Add(s.Timestamp, s.CpuPct,
+            s.CpuPct is double cpu ? $"{cpu:0} %" + (s.CpuGhz is double ghz ? $"  {ghz:0.00} GHz" : "") : "n/a");
+        _memoryChart.Add(s.Timestamp, s.MemoryPct,
+            s.MemoryPct is double mem ? $"{mem:0} %  {s.MemoryUsedGiB:0.0} / {s.MemoryTotalGiB:0.0} GiB" : "n/a");
     }
 
     public void ClearChart() => _chart.ClearPoints();
@@ -173,19 +180,12 @@ public sealed class MainForm : DpiScaledForm
     private void ApplyActivitySummary(ActivitySummary summary)
     {
         double windowSeconds = ActivityStats.WindowSeconds;
-        double[] values =
-        {
-            summary.Above1000Seconds,
-            summary.Above2000Seconds,
-            summary.HighLoadSeconds,
-            summary.CoveredSeconds,
-        };
-        for (int i = 0; i < _activityRows.Count && i < values.Length; i++)
-        {
-            _activityRows[i].Time.Text = FormatActivityDuration(values[i]);
-            _activityRows[i].Percent.Text =
-                (values[i] / windowSeconds * 100.0).ToString("0.0", CultureInfo.InvariantCulture) + "%";
-        }
+        string Format(double seconds) =>
+            $"{FormatActivityDuration(seconds)} · {(seconds / windowSeconds * 100).ToString("0", CultureInfo.InvariantCulture)}%";
+        _activityValues[0].Text = Format(summary.Above1000Seconds);
+        _activityValues[1].Text = Format(summary.Above2000Seconds);
+        _activityValues[2].Text = Format(summary.HighLoadSeconds);
+        _activityCoverage.Text = "Monitored " + Format(summary.CoveredSeconds);
         _activityTimeline.SetSummary(summary);
     }
 
@@ -217,7 +217,7 @@ public sealed class MainForm : DpiScaledForm
 
         _statusText.Text = snap.AnomalyActive
             ? "Anomaly detected"
-            : prewarn ? $"Early warning since {snap.PowerWarning!.Start.ToLocalTime():HH:mm:ss} — power reading lost under load"
+            : prewarn ? "Early warning"
             : snap.Status switch
             {
                 MonitorStatus.Running => "Monitoring",
@@ -232,15 +232,25 @@ public sealed class MainForm : DpiScaledForm
             ? Theme.Red
             : prewarn ? Theme.Amber : Theme.Muted;
 
-        // The badge lives in the header grid (Anchor=Right): no manual placement.
-        _anomalyBadge.Text = snap.AnomalyActive ? "FREQUENCY LIMIT DETECTED" : "EARLY WARNING";
+        // The badge replaces the status text, so uptime and the button always fit.
+        _anomalyBadge.Text = snap.AnomalyActive ? "FREQUENCY LIMIT DETECTED" : "POWER READING LOST";
         _anomalyBadge.BackColor = snap.AnomalyActive ? Theme.Red : Theme.Amber;
         _anomalyBadge.ForeColor = snap.AnomalyActive ? Color.White : Color.Black;
-        _anomalyBadge.Visible = snap.AnomalyActive || prewarn;
+        bool showBadge = snap.AnomalyActive || prewarn;
+        _anomalyBadge.Visible = showBadge;
+        _statusText.Visible = !showBadge;
+        SetToolTip(_anomalyBadge, prewarn
+            ? $"Early warning since {snap.PowerWarning!.Start.ToLocalTime():HH:mm:ss}: power reading lost under load"
+            : "GPU clock is low under high load");
+        SetToolTip(_statusText, snap.LastAnomaly is AnomalyEvent a
+            ? $"{_statusText.Text}\nLast anomaly: {a.Start.ToLocalTime():HH:mm:ss} → {a.End?.ToString("HH:mm:ss") ?? "?"}" +
+              $" ({a.DurationSeconds:0} s, min {a.MinClockMhz:0} MHz)"
+            : _statusText.Text);
+
+        // TickCount64 is what Task Manager shows as "Up time".
+        _uptime.Text = "Uptime " + SystemMetrics.FormatUptime(TimeSpan.FromMilliseconds(Environment.TickCount64));
 
         // --- headline clock --------------------------------------------------
-        // Clock and MHz unit share one AutoSize band; the unit is bottom-aligned
-        // next to the digits, so neither can overlap the chart below.
         _clockValue.Text = s?.ClockGpuMhz is double mhz
             ? ((int)Math.Round(mhz)).ToString("0", CultureInfo.InvariantCulture)
             : "---";
@@ -249,10 +259,10 @@ public sealed class MainForm : DpiScaledForm
             : s?.ClockGpuMhz is null ? Theme.Muted : Theme.Green;
 
         // --- statistics ------------------------------------------------------
-        SetStat("util", s?.UtilizationGpuPct is double u ? $"{u:0.#} %" : "n/a");
-        SetStat("temp", s?.TemperatureC is double t ? $"{t:0.#} °C" : "n/a");
+        SetStat("util", s?.UtilizationGpuPct is double u ? $"{u:0} %" : "n/a");
+        SetStat("temp", s?.TemperatureC is double t ? $"{t:0} °C" : "n/a");
         SetStat("power", s?.PowerDrawW is double p
-            ? s.PowerLimitW is double pl ? $"{p:0.#} W / {pl:0} W limit" : $"{p:0.#} W"
+            ? s.PowerLimitW is double pl ? $"{p:0} / {pl:0} W" : $"{p:0} W"
             : "n/a");
         SetStat("mem", s?.MemoryUsedMib is double mu && s.MemoryTotalMib is double mt
             ? $"{mu / 1024.0:0.0} / {mt / 1024.0:0.0} GiB"
@@ -261,22 +271,14 @@ public sealed class MainForm : DpiScaledForm
         SetStat("commit", snap.CommitLimitGiB > 0
             ? $"{snap.CommitUsedGiB:0.0} / {snap.CommitLimitGiB:0.0} GiB"
             : "n/a");
-
-        _gpuName.Text = s?.GpuName ?? string.Empty;
-
-        _anomalySummary.Text = snap.LastAnomaly is AnomalyEvent a
-            ? $"Last anomaly: {a.Start.ToLocalTime():HH:mm:ss} → {(a.End?.ToString("HH:mm:ss") ?? "?")}" +
-              $" ({a.DurationSeconds:0} s, min {a.MinClockMhz:0} MHz)"
-            : "No anomalies recorded.";
     }
 
     private void SetStat(string key, string value) => _statValues[key].Text = value;
 
-    private void UpdateWrapWidths()
+    /// <summary>Only on change: re-setting the same text makes an open tooltip flicker.</summary>
+    private void SetToolTip(Control control, string text)
     {
-        int width = Math.Max(160, ClientSize.Width - 32);
-        _gpuName.MaximumSize = new Size(width, 0);
-        _anomalySummary.MaximumSize = new Size(width, 0);
+        if (_toolTip.GetToolTip(control) != text) _toolTip.SetToolTip(control, text);
     }
 
     /// <summary>
@@ -286,8 +288,9 @@ public sealed class MainForm : DpiScaledForm
     protected override void OnScaled(float factor)
     {
         base.OnScaled(factor);
-        _chartRow.Height = 96f * factor; // design band height x DPI factor
-        _activityTimelineRow.Height = 36f * factor;
+        foreach ((RowStyle row, float height) in _fixedRows) row.Height = height * factor;
+        _root.PerformLayout();
+        FitHeightToContent();
         if (!_recentered && IsHandleCreated)
         {
             _recentered = true;
@@ -300,401 +303,238 @@ public sealed class MainForm : DpiScaledForm
         }
     }
 
+    private void FitHeightToContent()
+    {
+        if (_root.Height > 0 && ClientSize.Height != _root.Height)
+            ClientSize = new Size(ClientSize.Width, _root.Height);
+    }
+
+    /// <summary>Drop-down with the last automatic restarts, newest first.</summary>
+    internal ContextMenuStrip BuildRestartMenu(IReadOnlyList<DateTimeOffset> restarts)
+    {
+        var menu = new ContextMenuStrip
+        {
+            BackColor = Theme.Panel,
+            ForeColor = Theme.Text,
+            ShowImageMargin = false,
+            Renderer = new ToolStripProfessionalRenderer(new Theme.MenuColors()),
+        };
+        menu.Items.Add(new ToolStripLabel("Last automatic restarts") { ForeColor = Theme.Muted });
+        menu.Items.Add(new ToolStripSeparator());
+        if (restarts.Count == 0) menu.Items.Add(new ToolStripLabel("None recorded") { ForeColor = Theme.Text });
+        foreach (DateTimeOffset t in restarts)
+        {
+            TimeSpan ago = DateTimeOffset.Now - t;
+            menu.Items.Add(new ToolStripLabel(
+                $"{t.ToLocalTime().ToString("yyyy-MM-dd  HH:mm", CultureInfo.InvariantCulture)}   ({SystemMetrics.FormatUptime(ago)} ago)")
+            {
+                ForeColor = Theme.Text,
+            });
+        }
+        return menu;
+    }
+
     private void BuildUi()
     {
-        var root = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            ColumnCount = 1,
-            BackColor = Theme.Back,
-        };
-        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        Controls.Add(root);
+        _root = MakeGrid(100f);
+        _root.Dock = DockStyle.Top;
+        _root.SizeChanged += (_, _) => FitHeightToContent();
+        Controls.Add(_root);
 
-        // --- row 0: header (status dot, status text, anomaly badge) -----------
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        var header = new TableLayoutPanel
+        // --- header: status (or anomaly badge), uptime, restart history ----------
+        TableLayoutPanel header = MakeGrid(0f, 0f, 100f, 0f, 0f);
+        header.BackColor = Theme.Panel;
+        header.Padding = new Padding(12, 5, 12, 5);
+        header.Margin = new Padding(0, 0, 0, 4);
+        _statusDot = new DotPanel { Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 6, 0) };
+        _anomalyBadge = MakeLabel("FREQUENCY LIMIT DETECTED", Color.White, 8.25f, bold: true);
+        _anomalyBadge.BackColor = Theme.Red;
+        _anomalyBadge.Padding = new Padding(4, 1, 4, 1);
+        _anomalyBadge.Visible = false;
+        _statusText = MakeLabel("Starting…", Theme.Muted, 9f);
+        _statusText.AutoSize = false; // long "unavailable" details end in "…"; full text in the tooltip
+        _statusText.AutoEllipsis = true;
+        _statusText.TextAlign = ContentAlignment.MiddleLeft;
+        _statusText.Dock = DockStyle.Fill;
+        _uptime = MakeLabel("Uptime", Theme.Muted, 8.25f);
+        _toolTip.SetToolTip(_uptime, "Time since Windows started");
+        Button restartsButton = Theme.MakeCompactButton("Restarts");
+        _toolTip.SetToolTip(restartsButton, $"Show the last {RestartHistory.MaxEntries} automatic restarts");
+        restartsButton.Click += (_, _) =>
         {
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 3,
-            RowCount = 1,
-            BackColor = Theme.Panel,
+            _restartMenu?.Dispose();
+            _restartMenu = BuildRestartMenu(_controller.RecentAutoRestarts());
+            _restartMenu.Show(restartsButton, new Point(restartsButton.Width, restartsButton.Height),
+                ToolStripDropDownDirection.BelowLeft);
         };
-        header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        header.Paint += (_, e) =>
-        {
-            using Pen pen = new(Theme.Border);
-            e.Graphics.DrawLine(pen, 0, header.Height - 1, header.Width, header.Height - 1);
-        };
+        // Fixed height: switching between status text and badge must not move the panel.
+        var headerRow = new RowStyle(SizeType.Absolute, 27f);
+        _fixedRows.Add((headerRow, 27f));
+        AddRow(header, headerRow, _statusDot, _anomalyBadge, _statusText, _uptime, restartsButton);
+        AddRow(_root, header);
 
-        _statusDot = new DotPanel
-        {
-            Margin = new Padding(14, 10, 8, 10),
-            Anchor = AnchorStyles.Left,
-        };
-        _statusText = new Label
-        {
-            AutoSize = true,
-            Anchor = AnchorStyles.Left,
-            ForeColor = Theme.Muted,
-            Text = "Starting…",
-            BackColor = Theme.Panel,
-            Margin = new Padding(0, 10, 8, 10),
-        };
-        _anomalyBadge = new Label
-        {
-            AutoSize = true,
-            Anchor = AnchorStyles.Right,
-            Text = "FREQUENCY LIMIT DETECTED",
-            Font = new Font("Segoe UI", 8.25f, FontStyle.Bold),
-            BackColor = Theme.Red,
-            ForeColor = Color.White,
-            Padding = new Padding(8, 3, 8, 3),
-            Margin = new Padding(0, 8, 14, 8),
-            Visible = false,
-        };
-        header.Controls.Add(_statusDot, 0, 0);
-        header.Controls.Add(_statusText, 1, 0);
-        header.Controls.Add(_anomalyBadge, 2, 0);
-        root.Controls.Add(header, 0, 0);
+        // --- headline: GPU clock, load, temperature, power --------------------------
+        TableLayoutPanel headline = MakeGrid(0f, 100f, 0f, 0f, 0f);
+        headline.Margin = new Padding(12, 0, 12, 2);
+        _clockValue = MakeLabel("---", Theme.Green, 26f, bold: true);
+        Label unit = MakeLabel("MHz", Theme.Muted, 10f);
+        unit.Anchor = AnchorStyles.Left | AnchorStyles.Bottom;
+        unit.Margin = new Padding(0, 0, 0, 8);
+        AddRow(headline, _clockValue, unit,
+            MakeStat("util", "GPU load", 12f), MakeStat("temp", "Temp", 12f), MakeStat("power", "Power", 12f));
+        AddRow(_root, headline);
 
-        // --- row 1: headline clock + MHz unit (one band, no overlap) ----------
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        var clockRow = new TableLayoutPanel
-        {
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 2,
-            RowCount = 1,
-            BackColor = Theme.Back,
-            Margin = new Padding(16, 4, 16, 0),
-        };
-        clockRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        clockRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        clockRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        _clockValue = new Label
-        {
-            AutoSize = true,
-            Font = new Font("Segoe UI", 40f, FontStyle.Bold),
-            ForeColor = Theme.Green,
-            Text = "---",
-            BackColor = Theme.Back,
-            Margin = new Padding(0),
-        };
-        _unitLabel = new Label
-        {
-            AutoSize = true,
-            Font = new Font("Segoe UI", 12f),
-            ForeColor = Theme.Muted,
-            Text = "MHz",
-            Anchor = AnchorStyles.Bottom | AnchorStyles.Left,
-            BackColor = Theme.Back,
-            Margin = new Padding(6, 0, 0, 12),
-        };
-        clockRow.Controls.Add(_clockValue, 0, 0);
-        clockRow.Controls.Add(_unitLabel, 1, 0);
-        root.Controls.Add(clockRow, 0, 1);
-
-        // --- row 2: caption ---------------------------------------------------
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.Controls.Add(new Label
-        {
-            AutoSize = true,
-            Font = new Font("Segoe UI", 8.25f),
-            ForeColor = Theme.Muted,
-            Text = "GPU graphics clock",
-            BackColor = Theme.Back,
-            Margin = new Padding(18, 0, 0, 8),
-        }, 0, 2);
-
-        // --- row 3: 60 s history chart (fixed design band) ---------------------
-        _chartRow = new RowStyle(SizeType.Absolute, 96f); // scaled in OnScaled
-        root.RowStyles.Add(_chartRow);
-        var chartHost = new Panel
-        {
-            Dock = DockStyle.Fill,
-            BackColor = Theme.Back,
-            Padding = new Padding(16, 0, 16, 12),
-        };
+        // --- 60 s GPU clock history ------------------------------------------------------
         _chart = new HistoryChart
         {
             Dock = DockStyle.Fill,
             ThresholdMhz = _controller.Settings.ThresholdMhz,
+            Margin = new Padding(12, 0, 12, 6),
         };
-        chartHost.Controls.Add(_chart);
-        root.Controls.Add(chartHost, 0, 3);
+        _toolTip.SetToolTip(_chart, "GPU clock (MHz), last 60 seconds. Dashed line: anomaly threshold.");
+        AddFixedRow(_root, 72f, _chart);
 
-        // --- row 4: GPU name ----------------------------------------------------
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        _gpuName = new Label
-        {
-            AutoSize = true,
-            Font = new Font("Segoe UI", 8.25f),
-            ForeColor = Theme.Muted,
-            BackColor = Theme.Back,
-            Margin = new Padding(16, 2, 16, 0),
-            Text = string.Empty,
-        };
-        root.Controls.Add(_gpuName, 0, 4);
+        // --- CPU and memory history --------------------------------------------------------
+        TableLayoutPanel system = MakeGrid(50f, 50f);
+        system.AutoSize = false;
+        system.Dock = DockStyle.Fill;
+        system.Margin = new Padding(12, 0, 12, 6);
+        system.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        _cpuChart = new MiniChart("CPU", Theme.Cyan) { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 5, 0) };
+        _memoryChart = new MiniChart("RAM", Theme.Blue) { Dock = DockStyle.Fill, Margin = new Padding(5, 0, 0, 0) };
+        system.Controls.Add(_cpuChart, 0, 0);
+        system.Controls.Add(_memoryChart, 1, 0);
+        AddFixedRow(_root, 68f, system);
 
-        // --- row 5: anomaly summary ----------------------------------------------
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        _anomalySummary = new Label
-        {
-            AutoSize = true,
-            Font = new Font("Segoe UI", 8.25f),
-            ForeColor = Theme.Muted,
-            BackColor = Theme.Back,
-            Margin = new Padding(16, 4, 16, 6),
-            Text = "No anomalies recorded.",
-        };
-        root.Controls.Add(_anomalySummary, 0, 5);
+        // --- secondary GPU / memory values ---------------------------------------------------
+        TableLayoutPanel details = MakeGrid(36f, 26f, 38f);
+        details.Margin = new Padding(12, 0, 12, 6);
+        AddRow(details, MakeStat("mem", "GPU memory", 8.25f), MakeStat("pstate", "P-state", 8.25f),
+            MakeStat("commit", "Windows commit", 8.25f));
+        AddRow(_root, details);
 
-        // --- row 6: statistics grid -------------------------------------------------
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        var stats = new TableLayoutPanel
-        {
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 2,
-            BackColor = Theme.Back,
-        };
-        stats.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55f));
-        stats.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45f));
-
-        (string Key, string Label)[] rows =
-        {
-            ("util", "GPU utilization"),
-            ("temp", "Temperature"),
-            ("power", "Power"),
-            ("mem", "GPU memory"),
-            ("pstate", "Performance state"),
-            ("commit", "Windows commit"),
-        };
-        // Explicit cell placement via SetColumn/SetRow (the unambiguous API):
-        // Controls.Add(control, column, row) laid multi-row cells out unpredictably.
-        int rowIndex = 0;
-        foreach ((string key, string label) in rows)
-        {
-            stats.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-
-            var labelControl = new Label
-            {
-                AutoSize = true,
-                ForeColor = Theme.Muted,
-                Text = label,
-                Margin = new Padding(16, 2, 0, 2),
-            };
-            stats.Controls.Add(labelControl);
-            stats.SetColumn(labelControl, 0);
-            stats.SetRow(labelControl, rowIndex);
-
-            var value = new Label
-            {
-                AutoSize = true,
-                Anchor = AnchorStyles.Right,
-                ForeColor = Theme.Text,
-                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
-                Text = "n/a",
-                Margin = new Padding(0, 2, 16, 2),
-            };
-            _statValues[key] = value;
-            stats.Controls.Add(value);
-            stats.SetColumn(value, 1);
-            stats.SetRow(value, rowIndex);
-
-            rowIndex++;
-        }
-        root.Controls.Add(stats, 0, 6);
-
-        // --- row 7: GPU activity — last 24 hours ----------------------------------
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        var activity = new TableLayoutPanel
-        {
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 1,
-            BackColor = Theme.Back,
-            Margin = new Padding(0, 8, 0, 0),
-        };
-        activity.Paint += (_, e) =>
+        // --- GPU activity, last 24 hours -------------------------------------------------------
+        TableLayoutPanel activityHeader = MakeGrid(100f, 0f);
+        activityHeader.Margin = new Padding(12, 0, 12, 2);
+        activityHeader.Padding = new Padding(0, 5, 0, 0);
+        activityHeader.Paint += (_, e) =>
         {
             using Pen pen = new(Theme.Border);
-            e.Graphics.DrawLine(pen, 16, 0, activity.Width - 16, 0); // top separator
+            e.Graphics.DrawLine(pen, 0, 0, activityHeader.Width, 0);
         };
-        activity.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // header
-        activity.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // stat rows
-        _activityTimelineRow = new RowStyle(SizeType.Absolute, 36f); // scaled in OnScaled
-        activity.RowStyles.Add(_activityTimelineRow);
+        _activityCoverage = MakeLabel("Monitored —", Theme.Muted, 8.25f);
+        _activityCoverage.Anchor = AnchorStyles.Right;
+        AddRow(activityHeader, MakeLabel("GPU activity, last 24 h", Theme.Text, 8.25f, bold: true), _activityCoverage);
+        AddRow(_root, activityHeader);
 
-        var activityHeader = new Label
+        TableLayoutPanel activity = MakeGrid(36f, 34f, 30f);
+        activity.Margin = new Padding(12, 0, 12, 3);
+        var cells = new List<Control>();
+        foreach (string caption in new[] { "> 1000 MHz", "> 2000 MHz", "Load ≥ 80%" })
         {
-            AutoSize = true,
-            Font = new Font("Segoe UI", 9f, FontStyle.Bold),
-            ForeColor = Theme.Text,
-            Text = "GPU ACTIVITY — LAST 24 HOURS",
-            BackColor = Theme.Back,
-            Margin = new Padding(16, 8, 0, 2),
-        };
-        activity.Controls.Add(activityHeader);
-        activity.SetColumn(activityHeader, 0);
-        activity.SetRow(activityHeader, 0);
-
-        var activityGrid = new TableLayoutPanel
-        {
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 3,
-            BackColor = Theme.Back,
-        };
-        activityGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 52f));
-        activityGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 24f));
-        activityGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 24f));
-
-        foreach (string rowLabel in new[]
-        {
-            "Clock > 1000 MHz",
-            "Clock > 2000 MHz",
-            "GPU load ≥ 80%",
-            "Monitoring coverage",
-        })
-        {
-            activityGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            int row = activityGrid.RowStyles.Count - 1;
-
-            var labelControl = new Label
-            {
-                AutoSize = true,
-                ForeColor = Theme.Muted,
-                Text = rowLabel,
-                Margin = new Padding(16, 1, 0, 1),
-            };
-            activityGrid.Controls.Add(labelControl);
-            activityGrid.SetColumn(labelControl, 0);
-            activityGrid.SetRow(labelControl, row);
-
-            var timeValue = new Label
-            {
-                AutoSize = true,
-                Anchor = AnchorStyles.Right,
-                ForeColor = Theme.Text,
-                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
-                Text = "—",
-                Margin = new Padding(0, 1, 14, 1),
-            };
-            activityGrid.Controls.Add(timeValue);
-            activityGrid.SetColumn(timeValue, 1);
-            activityGrid.SetRow(timeValue, row);
-
-            var percentValue = new Label
-            {
-                AutoSize = true,
-                Anchor = AnchorStyles.Right,
-                ForeColor = Theme.Muted,
-                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
-                Text = "—",
-                Margin = new Padding(0, 1, 16, 1),
-            };
-            activityGrid.Controls.Add(percentValue);
-            activityGrid.SetColumn(percentValue, 2);
-            activityGrid.SetRow(percentValue, row);
-
-            _activityRows.Add((timeValue, percentValue));
+            Control cell = MakeStatCell(caption, 8.25f, out Label value);
+            _activityValues.Add(value);
+            cells.Add(cell);
         }
-        activity.Controls.Add(activityGrid);
-        activity.SetColumn(activityGrid, 0);
-        activity.SetRow(activityGrid, 1);
+        AddRow(activity, cells.ToArray());
+        AddRow(_root, activity);
 
-        var timelineHost = new Panel
-        {
-            Dock = DockStyle.Fill,
-            BackColor = Theme.Back,
-            Padding = new Padding(16, 2, 16, 6),
-            Margin = new Padding(0),
-        };
-        _activityTimeline = new ActivityTimeline { Dock = DockStyle.Fill };
-        timelineHost.Controls.Add(_activityTimeline);
-        activity.Controls.Add(timelineHost);
-        activity.SetColumn(timelineHost, 0);
-        activity.SetRow(timelineHost, 2);
+        _activityTimeline = new ActivityTimeline { Dock = DockStyle.Fill, Margin = new Padding(12, 0, 12, 4) };
+        _toolTip.SetToolTip(_activityTimeline, "Green: share of time above 1000 MHz. Amber: share of time at ≥ 80% load.");
+        AddFixedRow(_root, 36f, _activityTimeline);
 
-        root.Controls.Add(activity, 0, 7);
-
-        // --- row 8: spacer (Percent) — keeps the footer always visible ------------
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-
-        // --- row 9: footer — two rows with percent columns -----------------------
-        // One row of checkbox + 3 buttons needs ~540 px at design scale and clips
-        // in the 400 px panel. Two rows with 50/50 percent columns always fit:
-        // column widths are relative to the container, so the fit is preserved at
-        // every DPI scale. Row 0: checkbox left, Pause right. Row 1: Settings and
-        // Open logs, spanning both halves, right-aligned.
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        var footer = new TableLayoutPanel
-        {
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 2,
-            RowCount = 2,
-            BackColor = Theme.Back,
-        };
-        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
-        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
-        footer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        footer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-
+        // --- footer: one compact row --------------------------------------------------------------
+        TableLayoutPanel footer = MakeGrid(100f, 0f, 0f, 0f);
+        footer.Margin = new Padding(12, 0, 12, 8);
         _alwaysOnTop = new CheckBox
         {
             AutoSize = true,
             Text = "Always on top",
+            Font = new Font("Segoe UI", 8.25f),
             ForeColor = Theme.Text,
-            BackColor = Theme.Back,
             Anchor = AnchorStyles.Left,
-            Margin = new Padding(16, 6, 0, 2),
+            Margin = new Padding(0),
+            Checked = _controller.Settings.AlwaysOnTop,
         };
-        _alwaysOnTop.Checked = _controller.Settings.AlwaysOnTop;
         _alwaysOnTop.CheckedChanged += (_, _) =>
         {
             if (!_suppressTopMostEvent) AlwaysOnTopChanged?.Invoke(_alwaysOnTop.Checked);
         };
-        footer.Controls.Add(_alwaysOnTop);
-        footer.SetColumn(_alwaysOnTop, 0);
-        footer.SetRow(_alwaysOnTop, 0);
-
-        _pauseButton = Theme.MakeButton("Pause");
-        _pauseButton.Anchor = AnchorStyles.Right; // right-align within the right half
-        _pauseButton.Margin = new Padding(0, 6, 16, 2);
+        _pauseButton = Theme.MakeCompactButton("Pause");
         _pauseButton.Click += (_, _) => PauseRequested?.Invoke();
-        footer.Controls.Add(_pauseButton);
-        footer.SetColumn(_pauseButton, 1);
-        footer.SetRow(_pauseButton, 0);
+        Button settingsButton = Theme.MakeCompactButton("Settings…");
+        settingsButton.Click += (_, _) => SettingsRequested?.Invoke();
+        Button logsButton = Theme.MakeCompactButton("Open logs");
+        logsButton.Click += (_, _) => OpenLogsRequested?.Invoke();
+        AddRow(footer, _alwaysOnTop, _pauseButton, settingsButton, logsButton);
+        AddRow(_root, footer);
+    }
 
-        var buttonRow = new FlowLayoutPanel
+    // --- layout helpers -----------------------------------------------------------------
+
+    /// <summary>Full-width auto-height grid. Column widths in percent; 0 = size to content.</summary>
+    private static TableLayoutPanel MakeGrid(params float[] columns)
+    {
+        var grid = new TableLayoutPanel
         {
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            WrapContents = false, // FlowDirection defaults to LeftRight (horizontal)
-            Anchor = AnchorStyles.Right,
+            Anchor = AnchorStyles.Left | AnchorStyles.Right,
+            ColumnCount = columns.Length,
             BackColor = Theme.Back,
-            Margin = new Padding(0, 2, 16, 12),
+            Margin = new Padding(0),
         };
-        var settingsButton = Theme.MakeButton("Settings…");
-        settingsButton.Click += (_, _) => SettingsRequested?.Invoke();
-        var logsButton = Theme.MakeButton("Open logs");
-        logsButton.Margin = new Padding(0); // last button: no trailing gap
-        logsButton.Click += (_, _) => OpenLogsRequested?.Invoke();
-        buttonRow.Controls.Add(settingsButton);
-        buttonRow.Controls.Add(logsButton);
-        footer.Controls.Add(buttonRow);
-        footer.SetColumn(buttonRow, 0);
-        footer.SetRow(buttonRow, 1);
-        footer.SetColumnSpan(buttonRow, 2);
+        foreach (float c in columns)
+            grid.ColumnStyles.Add(c > 0 ? new ColumnStyle(SizeType.Percent, c) : new ColumnStyle(SizeType.AutoSize));
+        return grid;
+    }
 
-        root.Controls.Add(footer, 0, 9);
+    private static void AddRow(TableLayoutPanel grid, params Control[] cells) =>
+        AddRow(grid, new RowStyle(SizeType.AutoSize), cells);
+
+    /// <summary>Row with a design height (96 DPI) that OnScaled multiplies by the display scale.</summary>
+    private void AddFixedRow(TableLayoutPanel grid, float designHeight, Control cell)
+    {
+        var style = new RowStyle(SizeType.Absolute, designHeight);
+        _fixedRows.Add((style, designHeight));
+        AddRow(grid, style, cell);
+    }
+
+    private static void AddRow(TableLayoutPanel grid, RowStyle style, params Control[] cells)
+    {
+        int row = grid.RowStyles.Count;
+        grid.RowStyles.Add(style);
+        grid.RowCount = row + 1;
+        for (int column = 0; column < cells.Length; column++) grid.Controls.Add(cells[column], column, row);
+    }
+
+    private static Label MakeLabel(string text, Color color, float size, bool bold = false) => new()
+    {
+        AutoSize = true,
+        Anchor = AnchorStyles.Left,
+        Text = text,
+        ForeColor = color,
+        Font = new Font("Segoe UI", size, bold ? FontStyle.Bold : FontStyle.Regular),
+        Margin = new Padding(0),
+    };
+
+    private Control MakeStat(string key, string caption, float valueSize)
+    {
+        Control cell = MakeStatCell(caption, valueSize, out Label value);
+        _statValues[key] = value;
+        return cell;
+    }
+
+    /// <summary>Small muted caption above a bold value.</summary>
+    private static Control MakeStatCell(string caption, float valueSize, out Label value)
+    {
+        TableLayoutPanel cell = MakeGrid(0f);
+        cell.Anchor = AnchorStyles.Left;
+        if (valueSize > 9f) cell.Margin = new Padding(14, 0, 0, 0); // headline columns size to content
+        value = MakeLabel("n/a", Theme.Text, valueSize, bold: true);
+        AddRow(cell, MakeLabel(caption, Theme.Muted, 8f));
+        AddRow(cell, value);
+        return cell;
     }
 
     /// <summary>Small circular status indicator.</summary>

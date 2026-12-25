@@ -20,6 +20,15 @@ public static class MemoryInfo
         return (0, 0, 0);
     }
 
+    /// <summary>Physical memory in use / installed for Windows, as shown by Task Manager.</summary>
+    public static (double UsedGiB, double TotalGiB) GetPhysical()
+    {
+        const double GiB = 1024.0 * 1024.0 * 1024.0;
+        return TryGlobalMemoryStatusEx(out MEMORYSTATUSEX status)
+            ? ((status.ullTotalPhys - status.ullAvailPhys) / GiB, status.ullTotalPhys / GiB)
+            : (0, 0);
+    }
+
     private static bool TryGlobalMemoryStatusEx(out MEMORYSTATUSEX status)
     {
         status = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
