@@ -39,7 +39,7 @@ everything stays on the local machine.
 
 ## Installation
 
-1. Download `SPARX-GPU-Monitor-v0.2.0-win-arm64.zip` from the
+1. Download `SPARX-GPU-Monitor-v0.5.0-win-arm64.zip` from the
    [releases page](https://github.com/KrakenSaten/SPARX-GPU-Monitor/releases).
 2. Extract it anywhere (for example `C:\Tools\SPARX-GPU-Monitor`).
 3. Run `SPARX-GPU-Monitor.exe`.
