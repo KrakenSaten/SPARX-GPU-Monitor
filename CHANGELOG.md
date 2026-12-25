@@ -5,6 +5,30 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-25
+
+### Added
+
+- **CPU and RAM** with 60-second charts: CPU load and clock (the counters Task
+  Manager uses) and physical memory in use.
+- **System uptime** in the panel header.
+- **Restarts** button: the last 10 automatic restarts, read from the existing
+  logs, so restarts made by earlier versions are listed too.
+
+### Changed
+
+- **More compact panel.** GPU load, temperature and power sit next to the clock;
+  GPU memory, P-state and Windows commit share one row; the 24-hour activity is
+  one row plus the timeline; the footer is a single row of small buttons. The
+  window height follows the content.
+- The GPU name and the "No anomalies recorded" line are gone. The last anomaly
+  is shown in the tooltip of the status text.
+- During an anomaly or early warning the badge replaces the status text.
+
+### Fixed
+
+- Chart and timeline labels were cut off at display scaling above 100 %.
+
 ## [0.4.1] - 2026-12-24
 
 ### Changed

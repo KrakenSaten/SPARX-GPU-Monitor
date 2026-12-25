@@ -56,7 +56,7 @@ public sealed class HistoryChart : Control
         using (Pen border = new(Theme.Border))
             g.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
 
-        Rectangle plot = new(1, 1, Width - 2, Height - 15); // room for x labels
+        Rectangle plot = new(1, 1, Width - 2, Height - 3);
         if (plot.Width < 20 || plot.Height < 20) return;
 
         List<(DateTimeOffset Ts, double Mhz, bool Anomaly)> snapshot;
@@ -95,8 +95,10 @@ public sealed class HistoryChart : Control
                 int y = (int)MapY(v, plot, minMhz, maxMhz);
                 using (Pen grid = new(Color.FromArgb(32, 32, 40)))
                     g.DrawLine(grid, plot.Left, y, plot.Right, y);
-                g.DrawString(v.ToString("0", CultureInfo.InvariantCulture), smallFont, labelBrush,
-                    plot.Right - 32, y - 7);
+                string text = v.ToString("0", CultureInfo.InvariantCulture);
+                SizeF size = g.MeasureString(text, smallFont);
+                if (y - size.Height / 2 >= plot.Top && y + size.Height / 2 <= plot.Bottom)
+                    g.DrawString(text, smallFont, labelBrush, plot.Left + 1, y - size.Height / 2);
             }
 
             // threshold line
@@ -106,11 +108,6 @@ public sealed class HistoryChart : Control
                 threshold.DashStyle = DashStyle.Dash;
                 g.DrawLine(threshold, plot.Left, thresholdY, plot.Right, thresholdY);
             }
-
-            // x labels
-            g.DrawString("-60 s", smallFont, labelBrush, plot.Left + 2, plot.Bottom + 2);
-            SizeF nowSize = g.MeasureString("0 s", smallFont);
-            g.DrawString("0 s", smallFont, labelBrush, plot.Right - nowSize.Width - 2, plot.Bottom + 2);
         }
 
         // clock trace (red where the sample was part of a suspicious streak)

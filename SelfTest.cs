@@ -575,6 +575,47 @@ public static class SelfTest
             Assert(s.AutoRestartDelayMinutes == 60, "upper clamp");
         });
 
+        // --- restart history and system metrics ------------------------------------------
+
+        Check("restart history: newest first, max 10, tolerates NUL bytes, ignores other entries", () =>
+        {
+            var lines = new List<string>
+            {
+                "[2026-12-01 10:00:00.000] AUTO-RESTART countdown started: Windows restarts at 2026-12-01 10:02:00",
+                "[2026-12-01 10:01:00.000] AUTO-RESTART suppressed: the last automatic restart was at 2026-12-01",
+            };
+            for (int day = 1; day <= 12; day++)
+                lines.Add($"\0\0[2026-12-{day:00} 12:00:00.000] AUTO-RESTART: restarting Windows now (shutdown.exe /r)");
+            IReadOnlyList<DateTimeOffset> r = RestartHistory.Parse(lines, null);
+            Assert(r.Count == 10, $"10 entries, got {r.Count}");
+            Assert(r[0].Day == 12 && r[9].Day == 3, "newest first");
+        });
+
+        Check("restart history: failed restarts are dropped, the marker fills a lost log line only", () =>
+        {
+            string[] lines =
+            {
+                "[2026-12-01 12:00:00.100] AUTO-RESTART: restarting Windows now (shutdown.exe /r)",
+                "[2026-12-02 12:00:00.100] AUTO-RESTART: restarting Windows now (shutdown.exe /r)",
+                "[2026-12-02 12:00:01.000] AUTO-RESTART failed: shutdown.exe exit code 5",
+            };
+            static DateTimeOffset Local(int day) => new(new DateTime(2026, 12, day, 12, 0, 0, DateTimeKind.Local));
+            Assert(RestartHistory.Parse(lines, Local(2)).Count == 1, "marker of a failed restart is not listed");
+            Assert(RestartHistory.Parse(lines, Local(3)) is { Count: 2 } r && r[0].Day == 3, "unlogged marker is listed");
+            Assert(RestartHistory.Parse(lines[..1], Local(1)).Count == 1, "marker is not listed twice");
+        });
+
+        Check("system metrics: memory is plausible and uptime is formatted", () =>
+        {
+            using var metrics = new SystemMetrics();
+            SystemSample s = metrics.Read();
+            Assert(s.MemoryPct is > 0 and <= 100, "memory percentage");
+            Assert(s.CpuPct is null or (>= 0 and <= 100), "CPU percentage range");
+            Assert(SystemMetrics.FormatUptime(TimeSpan.FromMinutes(22)) == "22m", "minutes");
+            Assert(SystemMetrics.FormatUptime(new TimeSpan(4, 5, 0)) == "4h 5m", "hours");
+            Assert(SystemMetrics.FormatUptime(new TimeSpan(3, 0, 7, 0)) == "3d 0h 7m", "days");
+        });
+
         // --- output ---------------------------------------------------------------
 
         Report.AppendLine();
