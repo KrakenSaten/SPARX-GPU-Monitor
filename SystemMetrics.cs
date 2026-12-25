@@ -7,6 +7,7 @@ public sealed record SystemSample(
     DateTimeOffset Timestamp,
     double? CpuPct,
     double? CpuGhz,
+    double? CpuTempC,
     double MemoryUsedGiB,
     double MemoryTotalGiB)
 {
@@ -15,7 +16,8 @@ public sealed record SystemSample(
 
 /// <summary>
 /// CPU load and clock from the Windows performance counters (PDH), physical
-/// memory from GlobalMemoryStatusEx. Uses "% Processor Utility", the counter
+/// memory from GlobalMemoryStatusEx. CPU temperature is the ACPI thermal zone
+/// THRM; other machines may not have it, then it is null. Uses "% Processor Utility", the counter
 /// Task Manager shows, and language-neutral counter names, so it also works on
 /// a non-English Windows. Read-only, no child processes, no admin rights.
 /// </summary>
@@ -26,6 +28,7 @@ public sealed class SystemMetrics : IDisposable
     private IntPtr _query;
     private readonly IntPtr _utility;
     private readonly IntPtr _frequency;
+    private readonly IntPtr _temperature;
 
     public SystemMetrics()
     {
@@ -37,16 +40,18 @@ public sealed class SystemMetrics : IDisposable
 
         _utility = AddCounter(@"\Processor Information(_Total)\% Processor Utility");
         _frequency = AddCounter(@"\Processor Information(_Total)\Actual Frequency");
+        _temperature = AddCounter(@"\Thermal Zone Information(\_TZ.THRM)\High Precision Temperature");
         PdhCollectQueryData(_query); // baseline: utility is a rate and needs two collections
     }
 
     public SystemSample Read()
     {
-        double? cpu = null, mhz = null;
+        double? cpu = null, mhz = null, temp = null;
         if (_query != IntPtr.Zero && PdhCollectQueryData(_query) == 0)
         {
             cpu = ReadCounter(_utility);
             mhz = ReadCounter(_frequency);
+            temp = ReadCounter(_temperature);
         }
 
         var (used, total) = MemoryInfo.GetPhysical();
@@ -54,9 +59,14 @@ public sealed class SystemMetrics : IDisposable
             DateTimeOffset.Now,
             cpu is double c ? Math.Clamp(c, 0, 100) : null, // utility exceeds 100 while boosting
             mhz is double m && m > 0 ? m / 1000.0 : null,
+            ToCelsius(temp),
             used,
             total);
     }
+
+    /// <summary>Tenths of a kelvin to °C; null for missing or implausible readings.</summary>
+    public static double? ToCelsius(double? tenthsKelvin) =>
+        tenthsKelvin / 10.0 - 273.15 is double c and > 0 and < 150 ? c : null;
 
     /// <summary>Time since Windows started, e.g. "3d 4h 12m", "4h 12m" or "12m".</summary>
     public static string FormatUptime(TimeSpan t) =>

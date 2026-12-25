@@ -33,6 +33,7 @@ public sealed class MainForm : DpiScaledForm
     private Label _uptime = null!;
     private Label _clockValue = null!;
     private HistoryChart _chart = null!;
+    private MiniChart _temperatureChart = null!;
     private MiniChart _cpuChart = null!;
     private MiniChart _memoryChart = null!;
     private CheckBox _alwaysOnTop = null!;
@@ -116,20 +117,26 @@ public sealed class MainForm : DpiScaledForm
         _suppressTopMostEvent = false;
     }
 
-    public void AppendChartPoint(DateTimeOffset timestamp, double? clockMhz, bool anomaly)
+    public void AppendChartPoint(DateTimeOffset timestamp, double? clockMhz, double? temperatureC, bool anomaly)
     {
+        _temperatureChart.Add(timestamp, temperatureC, string.Empty);
         if (clockMhz is double mhz) _chart.AddPoint(timestamp, mhz, anomaly);
     }
 
     public void AppendSystemSample(SystemSample s)
     {
         _cpuChart.Add(s.Timestamp, s.CpuPct,
-            s.CpuPct is double cpu ? $"{cpu:0} %" + (s.CpuGhz is double ghz ? $"  {ghz:0.00} GHz" : "") : "n/a");
+            (s.CpuTempC is double temp ? $"{temp:0} °C  " : "") +
+            (s.CpuPct is double cpu ? $"{cpu:0} %" + (s.CpuGhz is double ghz ? $"  {ghz:0.00} GHz" : "") : "n/a"));
         _memoryChart.Add(s.Timestamp, s.MemoryPct,
             s.MemoryPct is double mem ? $"{mem:0} %  {s.MemoryUsedGiB:0.0} / {s.MemoryTotalGiB:0.0} GiB" : "n/a");
     }
 
-    public void ClearChart() => _chart.ClearPoints();
+    public void ClearChart()
+    {
+        _chart.ClearPoints();
+        _temperatureChart.ClearPoints();
+    }
 
     public void SetPauseButtonText(bool paused) =>
         _pauseButton.Text = paused ? "Resume" : "Pause";
@@ -384,6 +391,15 @@ public sealed class MainForm : DpiScaledForm
             MakeStat("util", "GPU load", 12f), MakeStat("temp", "Temp", 12f), MakeStat("power", "Power", 12f));
         AddRow(_root, headline);
 
+        // --- 60 s GPU temperature, same time axis as the clock chart below ---------------
+        _temperatureChart = new MiniChart("GPU temp, 40–100 °C", Theme.Orange, 40, 100, strip: true)
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(12, 0, 12, 3),
+        };
+        _toolTip.SetToolTip(_temperatureChart, "GPU temperature, last 60 seconds. Fixed scale: 40 to 100 °C.");
+        AddFixedRow(_root, 35f, _temperatureChart);
+
         // --- 60 s GPU clock history ------------------------------------------------------
         _chart = new HistoryChart
         {
@@ -401,6 +417,7 @@ public sealed class MainForm : DpiScaledForm
         system.Margin = new Padding(12, 0, 12, 6);
         system.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
         _cpuChart = new MiniChart("CPU", Theme.Cyan) { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 5, 0) };
+        _toolTip.SetToolTip(_cpuChart, "CPU temperature (Windows thermal zone THRM), load and clock. Chart: load, last 60 seconds.");
         _memoryChart = new MiniChart("RAM", Theme.Blue) { Dock = DockStyle.Fill, Margin = new Padding(5, 0, 0, 0) };
         system.Controls.Add(_cpuChart, 0, 0);
         system.Controls.Add(_memoryChart, 1, 0);

@@ -611,6 +611,9 @@ public static class SelfTest
             SystemSample s = metrics.Read();
             Assert(s.MemoryPct is > 0 and <= 100, "memory percentage");
             Assert(s.CpuPct is null or (>= 0 and <= 100), "CPU percentage range");
+            Assert(s.CpuTempC is null or (> 0 and < 150), "CPU temperature range");
+            Assert(SystemMetrics.ToCelsius(3642) is double c && Math.Abs(c - 91.05) < 0.001, "tenths of a kelvin to Celsius");
+            Assert(SystemMetrics.ToCelsius(0) is null && SystemMetrics.ToCelsius(null) is null, "missing temperature");
             Assert(SystemMetrics.FormatUptime(TimeSpan.FromMinutes(22)) == "22m", "minutes");
             Assert(SystemMetrics.FormatUptime(new TimeSpan(4, 5, 0)) == "4h 5m", "hours");
             Assert(SystemMetrics.FormatUptime(new TimeSpan(3, 0, 7, 0)) == "3d 0h 7m", "days");
