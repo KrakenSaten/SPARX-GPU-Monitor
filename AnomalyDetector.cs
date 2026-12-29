@@ -41,7 +41,7 @@ public sealed class AnomalyDetector
 
     public double ThresholdMhz { get; set; } = 700;
     public double MinUtilizationPct { get; set; } = 80;
-    public double SustainedSeconds { get; set; } = 5;
+    public double SustainedSeconds { get; set; } = 10;
 
     public bool IsAnomalyActive
     {

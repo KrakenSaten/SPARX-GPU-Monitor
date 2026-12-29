@@ -63,7 +63,7 @@ An anomaly is recorded when **all** of the following hold for **consecutive samp
 |---|---|---|
 | Threshold | 700 MHz | GPU clock **at or below** this value |
 | Min utilization | 80 % | GPU utilization **at or above** this value |
-| Sustained | 5 s | qualifying samples must span at least this long |
+| Sustained | 10 s | qualifying samples must span at least this long |
 
 Design guarantees:
 

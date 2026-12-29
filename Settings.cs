@@ -12,7 +12,7 @@ public sealed class AppSettings
     public double MinUtilizationPct { get; set; } = 80;
 
     /// <summary>Qualifying samples must span at least this many seconds.</summary>
-    public double SustainedSeconds { get; set; } = 5;
+    public double SustainedSeconds { get; set; } = 10;
 
     /// <summary>Keep the monitoring panel always on top.</summary>
     public bool AlwaysOnTop { get; set; }

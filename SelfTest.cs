@@ -90,10 +90,10 @@ public static class SelfTest
             AnomalyDetector det = NewDetector(counters);
             for (int i = 0; i < 10; i++)
                 det.Feed(Sample(t0.AddSeconds(i), 1800, 95));
-            for (int i = 0; i < 4; i++) // 3 s span < 5 s sustained
+            for (int i = 0; i < 10; i++) // 9 s span < 10 s sustained
                 det.Feed(Sample(t0.AddSeconds(10 + i), 650, 92));
             for (int i = 0; i < 5; i++)
-                det.Feed(Sample(t0.AddSeconds(14 + i), 1750, 90));
+                det.Feed(Sample(t0.AddSeconds(20 + i), 1750, 90));
             Assert(counters.Started == 0, "short dip ignored");
             Assert(counters.Recovered == 0, "no spurious recovery");
         });
@@ -114,7 +114,7 @@ public static class SelfTest
 
             for (int i = 0; i < 5; i++)
                 det.Feed(Sample(t0.AddSeconds(i), 1800, 95));
-            for (int i = 0; i < 10; i++) // t = 5..14 s at 663 MHz / 92 %
+            for (int i = 0; i < 15; i++) // t = 5..19 s at 663 MHz / 92 %
                 det.Feed(Sample(t0.AddSeconds(5 + i), 663, 92));
 
             Assert(counters.Started == 1, $"exactly one start (got {counters.Started})");
@@ -122,17 +122,17 @@ public static class SelfTest
             Assert(counters.Recovered == 0, "not recovered while conditions hold");
 
             for (int i = 0; i < 3; i++)
-                det.Feed(Sample(t0.AddSeconds(15 + i), 1500, 88));
+                det.Feed(Sample(t0.AddSeconds(20 + i), 1500, 88));
 
             Assert(counters.Recovered == 1, $"exactly one recovery (got {counters.Recovered})");
-            Assert(counters.FirstRecovery?.End == t0.AddSeconds(15), "recovery at first normal sample");
-            Assert(Math.Abs((counters.FirstRecovery?.DurationSeconds ?? -1) - 10.0) < 0.001,
-                $"duration 10 s (got {counters.FirstRecovery?.DurationSeconds})");
+            Assert(counters.FirstRecovery?.End == t0.AddSeconds(20), "recovery at first normal sample");
+            Assert(Math.Abs((counters.FirstRecovery?.DurationSeconds ?? -1) - 15.0) < 0.001,
+                $"duration 15 s (got {counters.FirstRecovery?.DurationSeconds})");
             Assert(!det.IsAnomalyActive, "inactive after recovery");
 
             // a new streak must be able to fire a second episode
-            for (int i = 0; i < 8; i++)
-                det.Feed(Sample(t0.AddSeconds(18 + i), 660, 90));
+            for (int i = 0; i < 12; i++)
+                det.Feed(Sample(t0.AddSeconds(23 + i), 660, 90));
             Assert(counters.Started == 2, $"second episode fires (got {counters.Started})");
         });
 
@@ -170,13 +170,13 @@ public static class SelfTest
             AnomalyDetector det = NewDetector(counters);
 
             det.ThresholdMhz = 400;
-            for (int i = 0; i < 8; i++)
+            for (int i = 0; i < 12; i++)
                 det.Feed(Sample(t0.AddSeconds(i), 660, 90));
             Assert(counters.Started == 0, "660 MHz above a 400 MHz threshold ignored");
 
             det.ThresholdMhz = 700;
-            for (int i = 0; i < 8; i++)
-                det.Feed(Sample(t0.AddSeconds(8 + i), 660, 90));
+            for (int i = 0; i < 12; i++)
+                det.Feed(Sample(t0.AddSeconds(12 + i), 660, 90));
             Assert(counters.Started == 1, "660 MHz below a 700 MHz threshold triggers");
         });
 
