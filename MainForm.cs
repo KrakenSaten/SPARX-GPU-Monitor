@@ -13,10 +13,12 @@ public sealed record UiSnapshot(
     PowerTelemetryEvent? PowerWarning,
     AnomalyEvent? LastAnomaly,
     double CommitUsedGiB,
-    double CommitLimitGiB);
+    double CommitLimitGiB,
+    TimeSpan? RestartIn = null,
+    bool RestartHeld = false);
 
 /// <summary>
-/// The compact monitoring panel. Dark, tray-hosted, no taskbar entry.
+/// The compact monitoring panel. Dark, tray-hosted: closing hides it.
 ///
 /// Layout policy: rows are content-driven (AutoSize) except the charts, whose
 /// design heights are scaled in OnScaled. The window height follows the content,
@@ -24,6 +26,8 @@ public sealed record UiSnapshot(
 /// </summary>
 public sealed class MainForm : DpiScaledForm
 {
+    private const string Title = "SPARX GPU Monitor";
+
     private readonly AppController _controller;
 
     private TableLayoutPanel _root = null!;
@@ -31,6 +35,8 @@ public sealed class MainForm : DpiScaledForm
     private Label _statusText = null!;
     private Label _anomalyBadge = null!;
     private Label _uptime = null!;
+    private TableLayoutPanel _restartBanner = null!;
+    private Label _restartCountdown = null!;
     private Label _clockValue = null!;
     private HistoryChart _chart = null!;
     private MiniChart _temperatureChart = null!;
@@ -55,6 +61,7 @@ public sealed class MainForm : DpiScaledForm
     public event Action? SettingsRequested;
     public event Action? OpenLogsRequested;
     public event Action? HistoryRequested;
+    public event Action? CancelRestartRequested;
     public event Action<bool>? AlwaysOnTopChanged;
 
     public MainForm(AppController controller)
@@ -66,7 +73,7 @@ public sealed class MainForm : DpiScaledForm
         // built-in modes cannot be relied on for a form created hidden at start).
         AutoScaleMode = AutoScaleMode.None;
         Font = new Font("Segoe UI", 9F);
-        Text = "SPARX GPU Monitor";
+        Text = Title;
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         Icon = TrayIconFactory.AppIcon;
@@ -259,6 +266,19 @@ public sealed class MainForm : DpiScaledForm
         // TickCount64 is what Task Manager shows as "Up time".
         _uptime.Text = "Uptime " + SystemMetrics.FormatUptime(TimeSpan.FromMilliseconds(Environment.TickCount64));
 
+        // --- automatic restart countdown (title: also readable on the taskbar) ---
+        if (snap.RestartIn is TimeSpan left)
+        {
+            string time = AppController.FormatRemaining(left);
+            _restartCountdown.Text = snap.RestartHeld ? "Restart pending: waiting for GPU load" : $"Windows restarts in {time}";
+            Text = snap.RestartHeld ? $"Restart pending: {Title}" : $"Restart in {time}: {Title}";
+        }
+        else
+        {
+            Text = Title;
+        }
+        _restartBanner.Visible = snap.RestartIn is not null;
+
         // --- headline clock --------------------------------------------------
         _clockValue.Text = s?.ClockGpuMhz is double mhz
             ? ((int)Math.Round(mhz)).ToString("0", CultureInfo.InvariantCulture)
@@ -384,6 +404,20 @@ public sealed class MainForm : DpiScaledForm
         _fixedRows.Add((headerRow, 27f));
         AddRow(header, headerRow, _statusDot, _anomalyBadge, _statusText, _uptime, restartsButton);
         AddRow(_root, header);
+
+        // --- automatic restart countdown, only while one is running ----------------------
+        _restartBanner = MakeGrid(100f, 0f);
+        _restartBanner.BackColor = Color.FromArgb(150, 28, 28);
+        _restartBanner.Padding = new Padding(12, 6, 12, 6);
+        _restartBanner.Margin = new Padding(0, 0, 0, 4);
+        _restartBanner.Visible = false;
+        _restartCountdown = MakeLabel("Windows restarts", Color.White, 11f, bold: true);
+        Button cancelRestart = Theme.MakeCompactButton("Cancel restart");
+        cancelRestart.Click += (_, _) => CancelRestartRequested?.Invoke();
+        AddRow(_restartBanner, _restartCountdown, cancelRestart);
+        AddRow(_restartBanner, MakeLabel("Open apps are closed without saving.", Color.White, 8.25f));
+        _restartBanner.SetRowSpan(cancelRestart, 2);
+        AddRow(_root, _restartBanner);
 
         // --- headline: GPU clock, load, temperature, power --------------------------
         TableLayoutPanel headline = MakeGrid(0f, 100f, 0f, 0f, 0f);

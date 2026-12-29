@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wheel, drag to move in time, hover for exact values. Anomalies are red, outages are gaps,
   and new measurements appear live.
 
+- **Restart countdown in the panel**: while an automatic restart is pending, a red banner
+  shows the remaining time with a **Cancel restart** button. The time is also in the window
+  title, so it can be read on the taskbar.
+
 ### Changed
 
 - The monitoring panel has a taskbar button with its own icon and can be minimized.

@@ -124,7 +124,8 @@ Off by default. Turn it on in **Settings → Restart Windows automatically after
 | Countdown ends, anomaly still active | `shutdown.exe /r /f /t 0`: Windows restarts, **open apps are closed without saving** |
 | Countdown ends, anomaly not active (e.g. idle) | Restart **held**: it happens as soon as the anomaly returns, or is cancelled once the GPU runs normally under load |
 
-- **Cancel:** right-click the tray icon → **Cancel automatic restart (m:ss)** (top of the menu).
+- **Countdown:** the panel shows a red banner with the remaining time, also in the window title.
+- **Cancel:** **Cancel restart** in the panel, or right-click the tray icon → **Cancel automatic restart (m:ss)** (top of the menu).
   Pausing monitoring or turning the setting off also cancels.
 - **Restart-loop guard:** no automatic restart within 60 minutes of the previous one
   (`auto-restart-last.txt` in the log folder, written before the restart; if it cannot be

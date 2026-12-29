@@ -118,6 +118,11 @@ public sealed class AppController : IDisposable
         _panel.SettingsRequested += ShowSettings;
         _panel.OpenLogsRequested += OpenLogs;
         _panel.HistoryRequested += ShowHistory;
+        _panel.CancelRestartRequested += () =>
+        {
+            CancelAutoRestart("cancelled from the panel");
+            RefreshUi();
+        };
         _panel.AlwaysOnTopChanged += value =>
         {
             _settings.AlwaysOnTop = value;
@@ -298,14 +303,14 @@ public sealed class AppController : IDisposable
                 _finalWarningShown = false;
                 _holdLogged = false;
                 Log($"AUTO-RESTART countdown started: Windows restarts at {_restart.Deadline:yyyy-MM-dd HH:mm:ss} " +
-                    $"(in {FormatRemaining(_restart.Delay)}) unless cancelled from the tray menu");
+                    $"(in {FormatRemaining(_restart.Delay)}) unless cancelled");
                 _tray?.ShowBalloonTip(
                     15000,
                     "SPARX GPU Monitor — automatic restart",
                     $"Windows will restart at {_restart.Deadline!.Value.ToLocalTime():HH:mm:ss} " +
                     $"(in {FormatRemaining(_restart.Delay)}) if the GPU is still limited then; it is cancelled if the GPU " +
                     $"runs normally under load for {_restart.RecoveryWindow.TotalSeconds:0} s. Open apps are closed without saving. " +
-                    "To cancel: right-click the tray icon → Cancel automatic restart.",
+                    "To cancel: open the panel, or right-click the tray icon → Cancel automatic restart.",
                     ToolTipIcon.Warning);
                 UpdateRestartMenu();
                 break;
@@ -334,7 +339,7 @@ public sealed class AppController : IDisposable
             _tray?.ShowBalloonTip(
                 15000,
                 "SPARX GPU Monitor — restarting in 1 minute",
-                "If the GPU is still limited, Windows restarts in one minute. Save your work now, or cancel from the tray menu.",
+                "If the GPU is still limited, Windows restarts in one minute. Save your work now, or cancel in the panel or the tray menu.",
                 ToolTipIcon.Warning);
         }
 
@@ -461,7 +466,7 @@ public sealed class AppController : IDisposable
         return null;
     }
 
-    private static string FormatRemaining(TimeSpan t) =>
+    internal static string FormatRemaining(TimeSpan t) =>
         $"{(int)t.TotalMinutes}:{t.Seconds:00}";
 
     private void OnAnomalyRecovered(AnomalyEvent anomaly)
@@ -680,7 +685,9 @@ public sealed class AppController : IDisposable
             _powerWatch.CurrentEpisode,
             last,
             commitUsed,
-            commitLimit));
+            commitLimit,
+            _restart.Remaining(DateTimeOffset.Now),
+            _restart.IsHeld(DateTimeOffset.Now, _detector.IsAnomalyActive)));
     }
 
     private void SafeUiInvoke(Action action)
