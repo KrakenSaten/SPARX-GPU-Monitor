@@ -19,6 +19,7 @@ public sealed class AppController : IDisposable
     private readonly PowerBroadcastWindow _powerWindow;
     private readonly SystemMetrics _systemMetrics = new(); // UI thread only
     private bool _systemTick;
+    private IReadOnlyList<DateTimeOffset> _restarts = Array.Empty<DateTimeOffset>(); // for status.json; read once, at start
 
     private NotifyIcon? _tray;
     private MainForm? _panel;
@@ -39,6 +40,7 @@ public sealed class AppController : IDisposable
     private ToolStripMenuItem? _cancelRestartItem;
     private bool _finalWarningShown;
     private bool _holdLogged;
+    private DateTimeOffset? _restarting; // the deadline of a restart being carried out, so status.json does not call it cancelled
     private const string ShutdownComment = "SPARX GPU Monitor: automatic restart after a GPU frequency anomaly";
 
     public AppSettings Settings => _settings;
@@ -131,13 +133,19 @@ public sealed class AppController : IDisposable
             if (_history is not null) _history.TopMost = value;
         };
 
+        _restarts = RecentAutoRestarts();
         _uiTimer = new System.Windows.Forms.Timer { Interval = 500 };
         _uiTimer.Tick += (_, _) =>
         {
             TickAutoRestart();
             // Every other tick (1 Hz), also while hidden: the charts are filled when the panel opens.
             _systemTick = !_systemTick;
-            if (_systemTick) _panel.AppendSystemSample(_systemMetrics.Read());
+            if (_systemTick)
+            {
+                SystemSample system = _systemMetrics.Read();
+                _panel.AppendSystemSample(system);
+                WriteStatusFile(system);
+            }
             RefreshUi();
         };
         _uiTimer.Start();
@@ -399,6 +407,7 @@ public sealed class AppController : IDisposable
 
     private void IssueRestart(DateTimeOffset now)
     {
+        DateTimeOffset? due = _restart.Deadline;
         _restart.MarkRestarting(now);
         UpdateRestartMenu();
         string args = $"/r /f /t 0 /c \"{ShutdownComment}\"";
@@ -427,6 +436,7 @@ public sealed class AppController : IDisposable
         }
 
         Log($"AUTO-RESTART: restarting Windows now (shutdown.exe {args})");
+        _restarting = due;
         try
         {
             using var p = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "shutdown.exe"), args)
@@ -436,6 +446,7 @@ public sealed class AppController : IDisposable
             });
             if (p is not null && p.WaitForExit(15000) && p.ExitCode != 0)
             {
+                _restarting = null;
                 Log($"AUTO-RESTART failed: shutdown.exe exit code {p.ExitCode}");
                 _tray?.ShowBalloonTip(15000, "SPARX GPU Monitor — restart failed",
                     $"Windows refused the restart (shutdown.exe exit code {p.ExitCode}). Restart manually.", ToolTipIcon.Error);
@@ -443,6 +454,7 @@ public sealed class AppController : IDisposable
         }
         catch (Exception ex)
         {
+            _restarting = null;
             Log($"AUTO-RESTART failed: {ex.Message}");
             _tray?.ShowBalloonTip(15000, "SPARX GPU Monitor — restart failed",
                 "Could not start shutdown.exe. Restart manually. See app.log.", ToolTipIcon.Error);
@@ -662,6 +674,15 @@ public sealed class AppController : IDisposable
     {
         _logger.AppLog("exit requested");
         Application.Exit();
+    }
+
+    /// <summary>Tells other local programs (SPARX Projects on the phone, by way of sparx-sync) how things stand.</summary>
+    private void WriteStatusFile(SystemSample system)
+    {
+        DateTimeOffset now = DateTimeOffset.Now;
+        StatusFile.Write(_logger.LogDirectory, StatusSnapshot.From(
+            now, _monitor.LatestSample, system, _monitor.IsPaused, _detector.IsAnomalyActive, _powerWatch.IsWarningActive,
+            _restart.Deadline ?? _restarting, _restart.IsHeld(now, _detector.IsAnomalyActive), _restarts));
     }
 
     // --- UI refresh ----------------------------------------------------------------

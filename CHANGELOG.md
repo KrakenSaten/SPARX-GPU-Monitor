@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Status file**: `status.json` in the log folder holds the current readings, the state and
+  a pending restart, updated about once per second, so another local program can show them.
+  The monitor still opens no network port.
+
 - **Measurement window**: click the GPU clock or temperature chart to see every recorded
   measurement (clock, load, temperature, power) on one time axis. Zoom with the mouse
   wheel, drag to move in time, hover for exact values. Anomalies are red, outages are gaps,

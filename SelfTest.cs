@@ -63,6 +63,23 @@ public static class SelfTest
             Assert(NvSmiLineParser.Parse(string.Empty, t0) is null, "empty -> null");
         });
 
+        // --- status file --------------------------------------------------------
+
+        Check("status file: state, readings and a pending restart", () =>
+        {
+            GpuSample s = Sample(t0, 663, 95);
+            var system = new SystemSample(t0, 12, 3.1, 60, 40, 128);
+            StatusSnapshot Of(bool paused = false, bool anomaly = false, bool warning = false, int age = 1) =>
+                StatusSnapshot.From(t0.AddSeconds(age), s, system, paused, anomaly, warning, t0.AddMinutes(5), false, new[] { t0.AddDays(-1) });
+            Assert(Of().State == "ok", "ok");
+            Assert(Of(warning: true).State == "warning", "warning");
+            Assert(Of(anomaly: true, warning: true).State == "anomaly", "an anomaly outranks the warning");
+            Assert(Of(paused: true, anomaly: true) is { State: "paused", ClockMhz: null, CpuPct: 12 }, "paused hides old GPU readings");
+            Assert(Of(age: 30) is { State: "nodata", LoadPct: null }, "an old sample is not shown as current");
+            string json = StatusFile.Serialize(Of(anomaly: true));
+            Assert(json.Contains("\"clockMhz\":663") && json.Contains("\"restartAt\":\"2026-12-13T10:05:00+01:00\""), $"json: {json}");
+        });
+
         // --- detector scenarios -------------------------------------------------
 
         Check("idle clocks never trigger", () =>

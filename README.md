@@ -183,6 +183,7 @@ Everything is local, under `%LOCALAPPDATA%\SPARX-GPU-Monitor\logs`:
 | `gpu-telemetry.csv` | timestamp, clock, utilization, temperature, power, memory, P-state, status | 5 MB/file, 6 rotated files (≈ 35 MB cap) |
 | `anomalies.csv` | one row per anomaly episode (start, end, duration, min clock, avg utilization) | 1 MB, single generation |
 | `app.log` | diagnostics: lifecycle, restarts, errors, user actions | 512 KB, single generation |
+| `status.json` | the current readings, state, a pending restart and the last automatic restarts, for other local programs; replaced about once per second | one small file |
 
 "Open Logs" (panel button or tray menu) opens the directory in Explorer.
 No telemetry uploads, analytics or external network requests — ever.
@@ -283,6 +284,7 @@ TelemetryLogger.cs         rotating CSV telemetry + anomaly/app logs
 MiniChart.cs               60 s CPU / RAM / GPU temperature charts (GDI+)
 SystemMetrics.cs           CPU load, clock and temperature (PDH), physical memory, uptime format
 RestartHistory.cs          last automatic restarts, read from the app logs
+StatusFile.cs              status.json: the current state for other local programs
 MemoryInfo.cs              commit charge and physical memory (GlobalMemoryStatusEx)
 StartupManager.cs          HKCU Run key (start with Windows)
 TrayIconFactory.cs         dynamic GHz tray icon
