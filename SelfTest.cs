@@ -90,10 +90,10 @@ public static class SelfTest
             AnomalyDetector det = NewDetector(counters);
             for (int i = 0; i < 10; i++)
                 det.Feed(Sample(t0.AddSeconds(i), 1800, 95));
-            for (int i = 0; i < 4; i++) // 3 s span < 5 s sustained
+            for (int i = 0; i < 10; i++) // 9 s span < 10 s sustained
                 det.Feed(Sample(t0.AddSeconds(10 + i), 650, 92));
             for (int i = 0; i < 5; i++)
-                det.Feed(Sample(t0.AddSeconds(14 + i), 1750, 90));
+                det.Feed(Sample(t0.AddSeconds(20 + i), 1750, 90));
             Assert(counters.Started == 0, "short dip ignored");
             Assert(counters.Recovered == 0, "no spurious recovery");
         });
@@ -114,7 +114,7 @@ public static class SelfTest
 
             for (int i = 0; i < 5; i++)
                 det.Feed(Sample(t0.AddSeconds(i), 1800, 95));
-            for (int i = 0; i < 10; i++) // t = 5..14 s at 663 MHz / 92 %
+            for (int i = 0; i < 15; i++) // t = 5..19 s at 663 MHz / 92 %
                 det.Feed(Sample(t0.AddSeconds(5 + i), 663, 92));
 
             Assert(counters.Started == 1, $"exactly one start (got {counters.Started})");
@@ -122,17 +122,17 @@ public static class SelfTest
             Assert(counters.Recovered == 0, "not recovered while conditions hold");
 
             for (int i = 0; i < 3; i++)
-                det.Feed(Sample(t0.AddSeconds(15 + i), 1500, 88));
+                det.Feed(Sample(t0.AddSeconds(20 + i), 1500, 88));
 
             Assert(counters.Recovered == 1, $"exactly one recovery (got {counters.Recovered})");
-            Assert(counters.FirstRecovery?.End == t0.AddSeconds(15), "recovery at first normal sample");
-            Assert(Math.Abs((counters.FirstRecovery?.DurationSeconds ?? -1) - 10.0) < 0.001,
-                $"duration 10 s (got {counters.FirstRecovery?.DurationSeconds})");
+            Assert(counters.FirstRecovery?.End == t0.AddSeconds(20), "recovery at first normal sample");
+            Assert(Math.Abs((counters.FirstRecovery?.DurationSeconds ?? -1) - 15.0) < 0.001,
+                $"duration 15 s (got {counters.FirstRecovery?.DurationSeconds})");
             Assert(!det.IsAnomalyActive, "inactive after recovery");
 
             // a new streak must be able to fire a second episode
-            for (int i = 0; i < 8; i++)
-                det.Feed(Sample(t0.AddSeconds(18 + i), 660, 90));
+            for (int i = 0; i < 12; i++)
+                det.Feed(Sample(t0.AddSeconds(23 + i), 660, 90));
             Assert(counters.Started == 2, $"second episode fires (got {counters.Started})");
         });
 
@@ -170,13 +170,13 @@ public static class SelfTest
             AnomalyDetector det = NewDetector(counters);
 
             det.ThresholdMhz = 400;
-            for (int i = 0; i < 8; i++)
+            for (int i = 0; i < 12; i++)
                 det.Feed(Sample(t0.AddSeconds(i), 660, 90));
             Assert(counters.Started == 0, "660 MHz above a 400 MHz threshold ignored");
 
             det.ThresholdMhz = 700;
-            for (int i = 0; i < 8; i++)
-                det.Feed(Sample(t0.AddSeconds(8 + i), 660, 90));
+            for (int i = 0; i < 12; i++)
+                det.Feed(Sample(t0.AddSeconds(12 + i), 660, 90));
             Assert(counters.Started == 1, "660 MHz below a 700 MHz threshold triggers");
         });
 
@@ -617,6 +617,59 @@ public static class SelfTest
             Assert(SystemMetrics.FormatUptime(TimeSpan.FromMinutes(22)) == "22m", "minutes");
             Assert(SystemMetrics.FormatUptime(new TimeSpan(4, 5, 0)) == "4h 5m", "hours");
             Assert(SystemMetrics.FormatUptime(new TimeSpan(3, 0, 7, 0)) == "3d 0h 7m", "days");
+        });
+
+        // --- measurement window ----------------------------------------------------------
+
+        Check("measurements: log rows are parsed, sorted and de-duplicated; junk is skipped", () =>
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "sparx-selftest-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            try
+            {
+                const string header = "timestamp,clock_mhz,clock_mem_mhz,util_gpu_pct,util_mem_pct,temp_c,power_draw_w,power_limit_w,mem_used_mib,mem_total_mib,pstate,status\n";
+                File.WriteAllText(Path.Combine(dir, "gpu-telemetry.csv"), header +
+                    "2026-12-01 10:00:02.000,663,,95,0,80.5,0,,1,2,P0,ANOMALY\n2026-12-01 10:00:03.000,66", Encoding.UTF8);
+                File.WriteAllText(Path.Combine(dir, "gpu-telemetry-001.csv"), header +
+                    "2026-12-01 10:00:01.000,,,5,0,50,1.5,,1,2,P8,OK\njunk\n2026-12-01 10:00:02.000,663,,95,0,80.5,0,,1,2,P0,ANOMALY\n", Encoding.UTF8);
+                List<HistoryPoint> p = MeasurementHistory.Load(dir);
+                Assert(p.Count == 2, $"2 points, got {p.Count}");
+                Assert(float.IsNaN(p[0].ClockMhz) && p[0].PowerW == 1.5f && !p[0].Anomaly, "missing clock, power");
+                Assert(p[1] is { ClockMhz: 663, LoadPct: 95, TemperatureC: 80.5f, PowerW: 0, Anomaly: true }, "all columns");
+                Assert(MeasurementHistory.LowerBound(p, p[1].UtcTicks) == 1, "search: exact");
+                Assert(MeasurementHistory.LowerBound(p, p[1].UtcTicks + 1) == 2, "search: past the end");
+            }
+            finally
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        });
+
+        Check("measurements: zoom keeps the pointer time, limits hold, live view follows", () =>
+        {
+            const long s = TimeSpan.TicksPerSecond;
+            var v = new TimeViewport(TimeSpan.FromSeconds(600));
+            v.SetData(0, 10_000 * s);
+            Assert(v.Start == 9_400 * s && v.End == 10_000 * s && v.Following, "starts at the newest measurement");
+            v.SetData(0, 10_001 * s);
+            Assert(v.End == 10_001 * s && v.Span == 600 * s, "follows");
+
+            v.Pan(-1_001 * s);
+            Assert(!v.Following && v.End == 9_000 * s, "moving back stops following");
+            v.Zoom(0.5, 0.25);
+            Assert(v.Start == 8_475 * s && v.Span == 300 * s, "time at the pointer stays put");
+            v.SetData(0, 10_002 * s);
+            Assert(v.Start == 8_475 * s, "new data does not move the view");
+
+            v.Zoom(1e-9, 0.5);
+            Assert(v.Span == TimeViewport.MinSpan, "zoom-in limit");
+            v.Zoom(1e6, 0.5);
+            Assert(v.Start == 0 && v.End == 10_002 * s, "zoom-out limit is everything recorded");
+            v.SetSpan(60 * s);
+            v.Pan(-20_000 * s);
+            Assert(v.Start == 0 && v.Span == 60 * s, "stops at the oldest measurement");
+            v.ShowLatest();
+            Assert(v.End == 10_002 * s && v.Following, "back to live");
         });
 
         // --- output ---------------------------------------------------------------

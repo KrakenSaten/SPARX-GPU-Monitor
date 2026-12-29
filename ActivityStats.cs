@@ -68,7 +68,7 @@ public static class ActivityStats
     /// apart than this indicate a real outage (stall restart, sleep, downtime),
     /// not GPU state; the interval is treated as missing coverage.
     /// </summary>
-    private const double MaxGapSeconds = 3.0;
+    internal const double MaxGapSeconds = 3.0;
 
     /// <summary>Loads samples from gpu-telemetry*.csv and computes the summary.</summary>
     public static ActivitySummary ComputeRecent(string logDirectory, DateTimeOffset windowEnd)
@@ -281,7 +281,7 @@ public static class ActivityStats
     /// (23 chars, local wall time, no offset in the file) much faster than a
     /// generic DateTimeOffset.TryParse on ~240k rows per refresh.
     /// </summary>
-    private static DateTimeOffset? ParseFixedTimestamp(ReadOnlySpan<char> value)
+    internal static DateTimeOffset? ParseFixedTimestamp(ReadOnlySpan<char> value)
     {
         if (value.Length != 23 ||
             value[4] != '-' || value[7] != '-' || value[10] != ' ' ||

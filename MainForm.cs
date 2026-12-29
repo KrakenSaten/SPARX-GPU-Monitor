@@ -54,6 +54,7 @@ public sealed class MainForm : DpiScaledForm
     public event Action? PauseRequested;
     public event Action? SettingsRequested;
     public event Action? OpenLogsRequested;
+    public event Action? HistoryRequested;
     public event Action<bool>? AlwaysOnTopChanged;
 
     public MainForm(AppController controller)
@@ -68,8 +69,7 @@ public sealed class MainForm : DpiScaledForm
         Text = "SPARX GPU Monitor";
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
-        MinimizeBox = false;
-        ShowInTaskbar = false;
+        Icon = TrayIconFactory.AppIcon;
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = Theme.Back;
         ForeColor = Theme.Text;
@@ -96,9 +96,11 @@ public sealed class MainForm : DpiScaledForm
             }
         };
 
-        // Closing the panel hides it; the app keeps running in the tray.
+        // Closing the panel hides it; the app keeps running in the tray. Exit and
+        // Windows shutdown must go through.
         FormClosing += (_, e) =>
         {
+            if (e.CloseReason != CloseReason.UserClosing) return;
             e.Cancel = true;
             Hide();
         };
@@ -310,6 +312,9 @@ public sealed class MainForm : DpiScaledForm
         }
     }
 
+    /// <summary>The move loop ignores size changes, so fit the content once it is over.</summary>
+    protected override void OnMoveEnded() => FitHeightToContent();
+
     private void FitHeightToContent()
     {
         if (_root.Height > 0 && ClientSize.Height != _root.Height)
@@ -397,7 +402,7 @@ public sealed class MainForm : DpiScaledForm
             Dock = DockStyle.Fill,
             Margin = new Padding(12, 0, 12, 3),
         };
-        _toolTip.SetToolTip(_temperatureChart, "GPU temperature, last 60 seconds. Fixed scale: 40 to 100 °C.");
+        _toolTip.SetToolTip(_temperatureChart, "GPU temperature, last 60 seconds. Fixed scale: 40 to 100 °C.\nClick to see and zoom all measurements.");
         AddFixedRow(_root, 35f, _temperatureChart);
 
         // --- 60 s GPU clock history ------------------------------------------------------
@@ -407,8 +412,13 @@ public sealed class MainForm : DpiScaledForm
             ThresholdMhz = _controller.Settings.ThresholdMhz,
             Margin = new Padding(12, 0, 12, 6),
         };
-        _toolTip.SetToolTip(_chart, "GPU clock (MHz), last 60 seconds. Dashed line: anomaly threshold.");
+        _toolTip.SetToolTip(_chart, "GPU clock (MHz), last 60 seconds. Dashed line: anomaly threshold.\nClick to see and zoom all measurements.");
         AddFixedRow(_root, 72f, _chart);
+        foreach (Control chart in new Control[] { _temperatureChart, _chart })
+        {
+            chart.Cursor = Cursors.Hand;
+            chart.Click += (_, _) => HistoryRequested?.Invoke();
+        }
 
         // --- CPU and memory history --------------------------------------------------------
         TableLayoutPanel system = MakeGrid(50f, 50f);
