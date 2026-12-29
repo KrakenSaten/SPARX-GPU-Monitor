@@ -23,6 +23,7 @@ public sealed class AppController : IDisposable
     private NotifyIcon? _tray;
     private MainForm? _panel;
     private SettingsForm? _settingsForm;
+    private HistoryForm? _history; // open measurement window, else null
     private ContextMenuStrip? _menu;
     private ToolStripMenuItem? _pauseItem;
     private System.Windows.Forms.Timer? _uiTimer;
@@ -116,6 +117,7 @@ public sealed class AppController : IDisposable
         _panel.PauseRequested += TogglePause;
         _panel.SettingsRequested += ShowSettings;
         _panel.OpenLogsRequested += OpenLogs;
+        _panel.HistoryRequested += ShowHistory;
         _panel.AlwaysOnTopChanged += value =>
         {
             _settings.AlwaysOnTop = value;
@@ -237,10 +239,12 @@ public sealed class AppController : IDisposable
     {
         bool qualifies = _detector.Feed(sample);
         bool powerWarning = _powerWatch.Feed(sample);
-        _logger.WriteTelemetry(sample, _detector.IsAnomalyActive ? "ANOMALY" : powerWarning ? "PREWARN" : "OK");
+        bool anomaly = _detector.IsAnomalyActive;
+        _logger.WriteTelemetry(sample, anomaly ? "ANOMALY" : powerWarning ? "PREWARN" : "OK");
 
         SafeUiInvoke(() => FeedAutoRestart(sample));
         SafeUiInvoke(() => _panel?.AppendChartPoint(sample.Timestamp, sample.ClockGpuMhz, sample.TemperatureC, qualifies));
+        SafeUiInvoke(() => _history?.Append(HistoryPoint.From(sample, anomaly)));
         SafeUiInvoke(UpdateTrayIcon);
         SafeUiInvoke(UpdateTrayTooltip);
     }
@@ -568,6 +572,21 @@ public sealed class AppController : IDisposable
         _settingsForm.Show(_panel);
     }
 
+    /// <summary>Opens the window with all recorded measurements, or brings it to the front.</summary>
+    private void ShowHistory()
+    {
+        if (_history is not null)
+        {
+            if (_history.WindowState == FormWindowState.Minimized) _history.WindowState = FormWindowState.Normal;
+            _history.Activate();
+            return;
+        }
+
+        _history = new HistoryForm(_logger.LogDirectory, _settings.ThresholdMhz);
+        _history.FormClosed += (_, _) => _history = null;
+        _history.Show(_panel); // owned: stays above an always-on-top panel
+    }
+
     private void ApplySettings(AppSettings newSettings)
     {
         bool startupChanged = newSettings.StartWithWindows != _settings.StartWithWindows;
@@ -597,6 +616,7 @@ public sealed class AppController : IDisposable
             _panel.ChartThresholdMhz = _settings.ThresholdMhz;
             _panel.SetAlwaysOnTopChecked(_settings.AlwaysOnTop);
         }
+        if (_history is not null) _history.ThresholdMhz = _settings.ThresholdMhz;
 
         if (startupChanged && !_drill)
         {

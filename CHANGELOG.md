@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Measurement window**: click the GPU clock or temperature chart to see every recorded
+  measurement (clock, load, temperature, power) on one time axis. Zoom with the mouse
+  wheel, drag to move in time, hover for exact values. Anomalies are red, outages are gaps,
+  and new measurements appear live.
+
 ### Changed
 
 - The default anomaly window is **10 s** instead of 5 s, so short low-clock dips no

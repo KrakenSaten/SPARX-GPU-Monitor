@@ -29,6 +29,10 @@ everything stays on the local machine.
   **system uptime** and a **24-hour GPU activity** section (see below). The **Restarts**
   button lists the last 10 automatic restarts. The last anomaly is in the tooltip of the
   status text. Optional always-on-top mode.
+- **Measurement window**: click the GPU clock or temperature chart to see all recorded
+  measurements (clock, load, temperature, power; ≈ 6 days). Mouse wheel or `+`/`-` zooms,
+  dragging or the arrow keys move in time, hovering shows the exact values, `End` returns
+  to the live view.
 - **Frequency anomaly detection** with configurable thresholds (see below).
 - **Local CSV telemetry** with rotation and a hard disk cap; one-click access to the
   log directory.
@@ -264,6 +268,9 @@ MainForm.cs                compact dark monitoring panel
 SettingsForm.cs            threshold/behavior settings dialog
 DpiScaledForm.cs           explicit per-monitor DPI scaling for both forms
 NativeTitleBar.cs          native dark title bar (DWM immersive dark mode)
+HistoryForm.cs             window with all recorded measurements
+HistoryView.cs             zoomable chart: clock, load, temperature, power (GDI+)
+MeasurementHistory.cs      CSV log reader and zoom/pan range (pure logic)
 HistoryChart.cs            60 s clock history chart (GDI+)
 ActivityStats.cs           rolling 24 h activity statistics (pure logic)
 ActivityTimeline.cs        24 h activity timeline, two GDI+ strips
