@@ -69,8 +69,7 @@ public sealed class MainForm : DpiScaledForm
         Text = "SPARX GPU Monitor";
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
-        MinimizeBox = false;
-        ShowInTaskbar = false;
+        Icon = TrayIconFactory.AppIcon;
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = Theme.Back;
         ForeColor = Theme.Text;
@@ -97,9 +96,11 @@ public sealed class MainForm : DpiScaledForm
             }
         };
 
-        // Closing the panel hides it; the app keeps running in the tray.
+        // Closing the panel hides it; the app keeps running in the tray. Exit and
+        // Windows shutdown must go through.
         FormClosing += (_, e) =>
         {
+            if (e.CloseReason != CloseReason.UserClosing) return;
             e.Cancel = true;
             Hide();
         };
@@ -310,6 +311,9 @@ public sealed class MainForm : DpiScaledForm
                 s.Bounds.Top + (s.Bounds.Height - Height) / 2);
         }
     }
+
+    /// <summary>The move loop ignores size changes, so fit the content once it is over.</summary>
+    protected override void OnMoveEnded() => FitHeightToContent();
 
     private void FitHeightToContent()
     {

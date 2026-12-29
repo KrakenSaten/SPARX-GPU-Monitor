@@ -18,6 +18,35 @@ public static class TrayIconFactory
     private static Icon? _currentIcon;
     private static IntPtr _currentHandle;
 
+    private static Icon? _appIcon;
+
+    /// <summary>Fixed icon for title bars and the taskbar: a clock trace. Lives as long as the app.</summary>
+    public static Icon AppIcon => _appIcon ??= CreateAppIcon();
+
+    private static Icon CreateAppIcon()
+    {
+        const int size = 64;
+        using Bitmap bmp = new(size, size, PixelFormat.Format32bppArgb);
+        using (Graphics g = Graphics.FromImage(bmp))
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using GraphicsPath path = RoundedRect(new Rectangle(2, 2, size - 5, size - 5), 16);
+            using Brush bg = new SolidBrush(Color.FromArgb(22, 22, 28));
+            using Pen border = new(Color.FromArgb(110, 255, 255, 255), 2f);
+            using Pen trace = new(Theme.Green, 6f)
+            {
+                LineJoin = LineJoin.Round,
+                StartCap = LineCap.Round,
+                EndCap = LineCap.Round,
+            };
+            g.FillPath(bg, path);
+            g.DrawPath(border, path);
+            g.DrawLines(trace, new PointF[] { new(11, 24), new(23, 24), new(30, 46), new(39, 16), new(45, 32), new(53, 32) });
+        }
+
+        return Icon.FromHandle(bmp.GetHicon());
+    }
+
     public static Icon Create(double? clockMhz, bool anomaly, bool paused, bool hasData, bool warning = false)
     {
         const int size = 32;

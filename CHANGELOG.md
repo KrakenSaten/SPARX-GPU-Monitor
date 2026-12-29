@@ -16,8 +16,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The monitoring panel has a taskbar button with its own icon and can be minimized.
 - The default anomaly window is **10 s** instead of 5 s, so short low-clock dips no
   longer start an automatic restart countdown. A saved value in Settings is kept.
+
+### Fixed
+
+- Dragging a window to a monitor with a different display scaling kept the old window size
+  and cut off the bottom of the content.
+- **Exit** did nothing once the monitoring panel had been opened.
 
 ## [0.6.0] - 2026-12-25
 

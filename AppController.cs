@@ -123,6 +123,7 @@ public sealed class AppController : IDisposable
             _settings.AlwaysOnTop = value;
             SaveSettings();
             _panel.TopMost = value;
+            if (_history is not null) _history.TopMost = value;
         };
 
         _uiTimer = new System.Windows.Forms.Timer { Interval = 500 };
@@ -191,6 +192,7 @@ public sealed class AppController : IDisposable
     {
         if (_panel is null) return;
         if (!_panel.Visible) _panel.Show();
+        if (_panel.WindowState == FormWindowState.Minimized) _panel.WindowState = FormWindowState.Normal;
         _panel.Activate();
     }
 
@@ -556,13 +558,13 @@ public sealed class AppController : IDisposable
 
     private void ShowSettings()
     {
+        ShowPanel(); // the dialog is owned by the panel and hidden while that is minimized
         if (_settingsForm is { IsDisposed: false })
         {
             _settingsForm.Activate();
             return;
         }
 
-        ShowPanel();
         _settingsForm = new SettingsForm(CloneSettings(_settings))
         {
             StartPosition = FormStartPosition.CenterScreen,
@@ -582,9 +584,10 @@ public sealed class AppController : IDisposable
             return;
         }
 
-        _history = new HistoryForm(_logger.LogDirectory, _settings.ThresholdMhz);
+        // Not owned by the panel: minimizing the panel must not hide this window.
+        _history = new HistoryForm(_logger.LogDirectory, _settings.ThresholdMhz) { TopMost = _settings.AlwaysOnTop };
         _history.FormClosed += (_, _) => _history = null;
-        _history.Show(_panel); // owned: stays above an always-on-top panel
+        _history.Show();
     }
 
     private void ApplySettings(AppSettings newSettings)
@@ -616,7 +619,11 @@ public sealed class AppController : IDisposable
             _panel.ChartThresholdMhz = _settings.ThresholdMhz;
             _panel.SetAlwaysOnTopChecked(_settings.AlwaysOnTop);
         }
-        if (_history is not null) _history.ThresholdMhz = _settings.ThresholdMhz;
+        if (_history is not null)
+        {
+            _history.ThresholdMhz = _settings.ThresholdMhz;
+            _history.TopMost = _settings.AlwaysOnTop;
+        }
 
         if (startupChanged && !_drill)
         {

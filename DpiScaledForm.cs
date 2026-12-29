@@ -19,7 +19,10 @@ namespace Sparx.GpuMonitor;
 /// - OnShown: scale once by (window DPI / 96).
 /// - WM_DPICHANGED (window moved to a monitor with a different scale): scale by
 ///   the ratio of the new to the previously applied factor and adopt the
-///   suggested position.
+///   suggested bounds.
+/// - WM_GETDPISCALEDSIZE: tell Windows the new size beforehand. While the user
+///   drags the window, the move loop dictates the size; without an answer it kept
+///   the old size around the scaled content and cut off the bottom.
 /// The applied factor is tracked so no factor can ever be applied twice: a
 /// spurious WM_DPICHANGED for an unchanged DPI, or a re-show after hide, is a
 /// no-op. Subclasses override OnScaled for pixel arithmetic the generic scale
@@ -28,6 +31,8 @@ namespace Sparx.GpuMonitor;
 public class DpiScaledForm : Form
 {
     private const int WmDpiChanged = 0x02E0;
+    private const int WmGetDpiScaledSize = 0x02E4;
+    private const int WmExitSizeMove = 0x0232;
     private float _appliedFactor = 1f;
 
     /// <summary>Window DPI divided by 96: 1.0 at 100 %, 1.75 at 175 %.</summary>
@@ -41,7 +46,15 @@ public class DpiScaledForm : Form
 
     protected override void WndProc(ref Message m)
     {
+        if (m.Msg == WmGetDpiScaledSize && m.LParam != IntPtr.Zero && WindowState == FormWindowState.Normal)
+        {
+            Marshal.StructureToPtr(SizeAtDpi((int)m.WParam), m.LParam, false);
+            m.Result = 1;
+            return;
+        }
+
         base.WndProc(ref m);
+        if (m.Msg == WmExitSizeMove) OnMoveEnded();
         if (m.Msg != WmDpiChanged || m.LParam == IntPtr.Zero) return;
 
         float factor = CurrentFactor;
@@ -54,12 +67,12 @@ public class DpiScaledForm : Form
             scaled = true;
         }
 
-        // Keep the window on the monitor Windows just suggested, at our (already
-        // scaled) size: fixed-size dialogs should not adopt the OS width/height.
+        // Adopt the suggested bounds: their size is our own WM_GETDPISCALEDSIZE answer.
         try
         {
             var suggested = Marshal.PtrToStructure<SuggestedRect>(m.LParam);
-            Location = new Point(suggested.Left, suggested.Top);
+            if (WindowState == FormWindowState.Normal)
+                Bounds = Rectangle.FromLTRB(suggested.Left, suggested.Top, suggested.Right, suggested.Bottom);
         }
         catch (ArgumentException)
         {
@@ -67,6 +80,23 @@ public class DpiScaledForm : Form
         }
 
         if (scaled) OnScaled(factor);
+    }
+
+    /// <summary>Outer window size at another DPI: scaled client area plus the frame at that DPI.</summary>
+    private Size SizeAtDpi(int dpi)
+    {
+        float ratio = dpi / 96f / _appliedFactor;
+        var frame = new SuggestedRect();
+        CreateParams cp = CreateParams;
+        AdjustWindowRectExForDpi(ref frame, cp.Style, false, cp.ExStyle, (uint)dpi);
+        return new Size(
+            (int)Math.Round(ClientSize.Width * ratio) + frame.Right - frame.Left,
+            (int)Math.Round(ClientSize.Height * ratio) + frame.Bottom - frame.Top);
+    }
+
+    /// <summary>Raised when the user has finished moving or resizing the window.</summary>
+    protected virtual void OnMoveEnded()
+    {
     }
 
     /// <summary>Scale the layout to the window's current DPI (idempotent per factor).</summary>
@@ -93,4 +123,7 @@ public class DpiScaledForm : Form
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool AdjustWindowRectExForDpi(ref SuggestedRect rect, int style, bool menu, int exStyle, uint dpi);
 }

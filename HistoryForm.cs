@@ -23,7 +23,7 @@ public sealed class HistoryForm : DpiScaledForm
         ForeColor = Theme.Text;
         ClientSize = new Size(960, 600);
         MinimumSize = new Size(560, 420);
-        ShowIcon = false;
+        Icon = TrayIconFactory.AppIcon;
         Padding = new Padding(8, 0, 0, 6);
         _view.ThresholdMhz = thresholdMhz;
 
